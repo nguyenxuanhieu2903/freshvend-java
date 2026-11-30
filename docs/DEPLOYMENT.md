@@ -99,3 +99,82 @@ Dự án đã có sẵn [backend/Dockerfile](file:///c:/Users/ASUS/Vending%20Mac
      `https://<backend-app-name>.onrender.com/actuator/health` -> Nhận kết quả `{"status":"UP"}`.
 
 ---
+
+### BƯỚC 3: Triển Khai Frontend (Vercel hoặc Cloudflare Pages)
+
+Dự án đã có sẵn [frontend/public/_redirects](file:///c:/Users/ASUS/Vending%20Machine%20Prototype/frontend/public/_redirects) và [frontend/vercel.json](file:///c:/Users/ASUS/Vending%20Machine%20Prototype/frontend/vercel.json) để hỗ trợ đầy đủ SPA Routing.
+
+1. Đăng nhập [Vercel.com](https://vercel.com) -> Chọn **Add New...** -> **Project**.
+2. Chọn Git Repository của dự án.
+3. Thiết lập thông số:
+   - **Framework Preset:** `Vite`
+   - **Root Directory:** Bấm Edit và chọn thư mục `frontend`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+4. Cấu hình **Environment Variables** (Build-time):
+
+| Tên Biến | Giá trị | Lưu ý |
+|---|---|---|
+| `VITE_API_BASE_URL` | `https://<backend-app-name>.onrender.com` | **Tuyệt đối KHÔNG có dấu gạch chéo `/` ở cuối** |
+
+5. Nhấn **Deploy**:
+   - Quá trình build sẽ nhúng trực tiếp URL Backend vào bundle JS.
+   - Sau khi hoàn thành, bạn sẽ nhận được URL công khai của Frontend (Ví dụ: `https://vending-machine-prototype.vercel.app`).
+
+---
+
+### BƯỚC 4: Đồng Bộ CORS Cho Backend
+
+1. Quay trở lại Dashboard của **Render.com** (Backend service).
+2. Vào mục **Environment** -> Tìm biến `FRONTEND_ORIGIN`.
+3. Sửa giá trị thành URL Frontend vừa nhận được ở Bước 3 (Ví dụ: `https://vending-machine-prototype.vercel.app`, **không có dấu `/` ở cuối**).
+4. Nhấn **Save Changes** để Render tự động redeploy/reload cấu hình CORS.
+
+---
+
+## 4. Phân Biệt Biến Môi Trường (Build-Time vs Runtime)
+
+| Thành phần | Loại biến | Cách hoạt động | Khi nào cần build lại? |
+|---|---|---|---|
+| **Frontend** (`VITE_API_BASE_URL`) | **Build-Time** | Vite nhúng cố định giá trị chuỗi vào file Javascript lúc chạy lệnh build `vite build`. Trình duyệt của khách hàng không đọc file `.env`. | Mỗi khi thay đổi domain Backend, **bắt buộc phải trigger Redeploy/Rebuild Frontend**. |
+| **Backend** (Database, JWT, CORS, SePay) | **Runtime** | Spring Boot đọc từ biến môi trường của hệ điều hành container khi khởi động service. | Chỉ cần cập nhật trên Dashboard và **Restart Service**, không cần build lại code. |
+
+---
+
+## 5. Smoke Test Checklist Trên URL Public
+
+Sau khi triển khai xong, dùng điện thoại thông minh mở trình duyệt hoặc camera để kiểm thử:
+
+- [ ] **Test 1: Truy cập trang đặt hàng qua URL/QR**
+  - Mở link: `https://<frontend-url>/?machineId=VM001`
+  - *Kỳ vọng:* Trang web hiển thị máy `VM001`, danh sách 3 sản phẩm:
+    - Nước suối Aqua: 8.000đ (Còn hàng)
+    - Snack Lay's: 15.000đ (Còn hàng)
+    - Kẹo Doublemint: 5.000đ (Hết hàng - nút mờ, không thể chọn)
+- [ ] **Test 2: Tạo đơn hàng & kiểm tra VietQR**
+  - Bấm chọn "Nước suối Aqua" -> Mở giỏ hàng -> Bấm "Xác nhận đặt hàng".
+  - *Kỳ vọng:* Modal thanh toán hiện ra, mã đơn hàng dạng `VM001-YYYYMMDD-XXXX`, mã chuyển khoản `VM...`, mã QR thanh toán hiển thị rõ ràng, đồng hồ đếm ngược 15 phút bắt đầu chạy.
+- [ ] **Test 3: Giả lập thanh toán Webhook SePay**
+  - Dùng Postman hoặc lệnh PowerShell trên máy tính gửi webhook mô phỏng tới Backend:
+  ```powershell
+  $body = @{
+      id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      gateway = "MBBank"
+      transactionDate = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+      accountNumber = "DEMO123456"
+      subAccount = $null
+      code = $null
+      content = "Chuyen khoan don hang <MA_CHUYEN_KHOAN_TREN_MAN_HINH>"
+      transferType = "in"
+      description = ""
+      transferAmount = 8000
+      referenceCode = "REF" + (Get-Date -Format "yyyyMMddHHmmss")
+  } | ConvertTo-Json
+
+  Invoke-RestMethod -Uri "https://<backend-url>/api/v1/payments/sepay/webhook" -Method Post -Body $body -ContentType "application/json"
+  ```
+  - *Kỳ vọng:* Màn hình điện thoại tự động chuyển: **Đã thanh toán (PAID) -> Đang nhả hàng (DISPENSING) -> Hoàn tất thành công (COMPLETED)** mà không cần F5.
+- [ ] **Test 4: Kiểm tra Trang Quản Trị & Đối Soát**
+  - Truy cập: `https://<frontend-url>/admin`
+  - Đăng nhập với username `admin` và mật khẩu đã cấu hình trong `APP_ADMIN_BOOTSTRAP_PASSWORD`.
+  - *Kỳ vọng:* Đăng nhập thành công vào `/admin/reconciliation`, xem được danh sách đơn hàng và lịch sử giao dịch.
