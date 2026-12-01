@@ -162,6 +162,7 @@ Access-Control-Max-Age: 3600
 - Không có cơ chế tự gia hạn token trong MVP; admin phải đăng nhập lại.
 
 ---
+
 ## 2. Endpoint công khai — Máy và sản phẩm
 
 ### 2.1. `GET /api/v1/machines/{machineId}`
@@ -355,6 +356,7 @@ Access-Control-Max-Age: 3600
 | Thiếu field bắt buộc | `400` | `VALIDATION_ERROR` | "Dữ liệu không hợp lệ. Vui lòng thử lại." |
 
 ---
+
 ### 3.2. `GET /api/v1/orders/{orderId}`
 
 **Mục đích:** Lấy chi tiết đơn hàng. Frontend dùng để hiển thị trang thanh toán và theo dõi trạng thái.
@@ -494,6 +496,7 @@ Access-Control-Max-Age: 3600
 **Response 404:** Order không tồn tại.
 
 ---
+
 ### 3.3. `GET /api/v1/orders/{orderId}/status`
 
 **Mục đích:** Endpoint nhẹ cho frontend polling trạng thái.
