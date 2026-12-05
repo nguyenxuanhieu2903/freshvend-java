@@ -22,11 +22,21 @@ public class MachineService {
     }
 
     public MachineResponseDto getMachineByCode(String machineCode) {
-        return MachineResponseDto.fromEntity(findMachineOrThrow(machineCode));
+        Machine machine = machineRepository.findByMachineCode(machineCode)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        ErrorCode.MACHINE_NOT_FOUND,
+                        "Máy bán hàng không tồn tại."
+                ));
+        return MachineResponseDto.fromEntity(machine);
     }
 
     public Machine getActiveMachineEntity(String machineCode) {
-        Machine machine = findMachineOrThrow(machineCode);
+        Machine machine = machineRepository.findByMachineCode(machineCode)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        ErrorCode.MACHINE_NOT_FOUND,
+                        "Máy bán hàng không tồn tại."
+                ));
+
         if (machine.getStatus() != MachineStatus.ACTIVE) {
             throw new BusinessException(
                     ErrorCode.MACHINE_INACTIVE,
@@ -36,13 +46,5 @@ public class MachineService {
         }
 
         return machine;
-    }
-
-    private Machine findMachineOrThrow(String machineCode) {
-        return machineRepository.findByMachineCode(machineCode)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        ErrorCode.MACHINE_NOT_FOUND,
-                        "Máy bán hàng không tồn tại."
-                ));
     }
 }

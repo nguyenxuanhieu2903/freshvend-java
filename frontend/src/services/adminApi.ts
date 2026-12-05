@@ -10,7 +10,11 @@ import type {
   ReconciliationDecisionResponse,
 } from '../types/admin';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL !== undefined
+  ? import.meta.env.VITE_API_BASE_URL
+  : (typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')
+    ? ''
+    : 'http://localhost:8080';
 
 // In-memory token storage (NEVER in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
