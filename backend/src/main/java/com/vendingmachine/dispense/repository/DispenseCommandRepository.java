@@ -19,6 +19,8 @@ public interface DispenseCommandRepository extends JpaRepository<DispenseCommand
 
     List<DispenseCommand> findByOrderIdOrderByCreatedAtDesc(UUID orderId);
 
+    List<DispenseCommand> findByOrderIdInOrderByCreatedAtDesc(Collection<UUID> orderIds);
+
     boolean existsByCommandId(UUID commandId);
 
     boolean existsByOrderId(UUID orderId);
