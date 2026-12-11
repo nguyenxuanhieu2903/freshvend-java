@@ -29,11 +29,9 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     boolean existsByTransferReference(String transferReference);
 
+    @Override
     @EntityGraph(attributePaths = {"machine", "product"})
-    Optional<Order> findWithDetailsById(UUID id);
-
-    @EntityGraph(attributePaths = {"product"})
-    Optional<Order> findWithProductById(UUID id);
+    Optional<Order> findById(UUID id);
 
     @EntityGraph(attributePaths = {"machine", "product"})
     Page<Order> findByStatus(OrderStatus status, Pageable pageable);
