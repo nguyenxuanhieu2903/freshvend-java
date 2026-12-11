@@ -35,7 +35,11 @@ public class AdminReconciliationController {
             @RequestParam(required = false) OrderStatus status,
             @RequestParam(required = false) String orderCode) {
 
-        PageRequest pageRequest = PageRequest.of(page, Math.min(size, 100), Sort.by(Sort.Direction.DESC, "createdAt"));
+        PageRequest pageRequest = PageRequest.of(
+                Math.max(0, page),
+                Math.clamp(size, 1, 100),
+                Sort.by(Sort.Direction.DESC, "createdAt")
+        );
         Page<ReconciliationOrderSummaryDto> result = adminReconciliationService.getOrdersForReconciliation(status, orderCode, pageRequest);
         return ResponseEntity.ok(result);
     }

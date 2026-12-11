@@ -23,54 +23,45 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleResourceNotFoundException(ResourceNotFoundException ex, HttpServletRequest request) {
-        String requestId = getOrCreateRequestId(request);
-        log.warn("Resource not found: {} (RequestId: {})", ex.getMessage(), requestId);
-        ApiErrorResponse response = ApiErrorResponse.of(ex.getErrorCode(), ex.getMessage(), requestId);
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+        return buildErrorResponse(HttpStatus.NOT_FOUND, ex.getErrorCode(), ex.getMessage(), request,
+                "Resource not found: {}");
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleNoResourceFoundException(NoResourceFoundException ex, HttpServletRequest request) {
-        String requestId = getOrCreateRequestId(request);
-        log.warn("Path not found: {} (RequestId: {})", ex.getResourcePath(), requestId);
-        ApiErrorResponse response = ApiErrorResponse.of(ErrorCode.NOT_FOUND, "Đường dẫn tài nguyên không tồn tại.", requestId);
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+        log.warn("Path not found: {} (RequestId: {})", ex.getResourcePath(), getOrCreateRequestId(request));
+        return buildErrorResponse(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND, "Đường dẫn tài nguyên không tồn tại.", request, null);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiErrorResponse> handleMethodNotSupportedException(HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
-        String requestId = getOrCreateRequestId(request);
-        log.warn("HTTP method not supported: {} (RequestId: {})", ex.getMethod(), requestId);
-        ApiErrorResponse response = ApiErrorResponse.of(ErrorCode.METHOD_NOT_ALLOWED, "Phương thức HTTP không được hỗ trợ.", requestId);
-        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(response);
+        log.warn("HTTP method not supported: {} (RequestId: {})", ex.getMethod(), getOrCreateRequestId(request));
+        return buildErrorResponse(HttpStatus.METHOD_NOT_ALLOWED, ErrorCode.METHOD_NOT_ALLOWED, "Phương thức HTTP không được hỗ trợ.", request, null);
     }
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiErrorResponse> handleBusinessException(BusinessException ex, HttpServletRequest request) {
         String requestId = getOrCreateRequestId(request);
         log.warn("Business rule violation: {} [{}] (RequestId: {})", ex.getErrorCode(), ex.getMessage(), requestId);
-        ApiErrorResponse response = ApiErrorResponse.of(ex.getErrorCode(), ex.getMessage(), requestId);
-        return ResponseEntity.status(ex.getHttpStatus()).body(response);
+        return ResponseEntity.status(ex.getHttpStatus())
+                .body(ApiErrorResponse.of(ex.getErrorCode(), ex.getMessage(), requestId));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> handleValidationException(MethodArgumentNotValidException ex, HttpServletRequest request) {
-        String requestId = getOrCreateRequestId(request);
         FieldError quantityError = ex.getBindingResult().getFieldError("quantity");
         if (quantityError != null) {
             String message = quantityError.getDefaultMessage() != null ? quantityError.getDefaultMessage() : "Chỉ có thể đặt 1 sản phẩm mỗi lần.";
-            log.warn("Validation failed on quantity: {} (RequestId: {})", message, requestId);
-            ApiErrorResponse response = ApiErrorResponse.of(ErrorCode.INVALID_QUANTITY, message, requestId);
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+            return buildErrorResponse(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_QUANTITY, message, request,
+                    "Validation failed on quantity: {}");
         }
 
         String details = ex.getBindingResult().getFieldErrors().stream()
                 .map(FieldError::getDefaultMessage)
                 .collect(Collectors.joining("; "));
         String message = details.isEmpty() ? "Dữ liệu không hợp lệ. Vui lòng thử lại." : details;
-        log.warn("Validation failed: {} (RequestId: {})", message, requestId);
-        ApiErrorResponse response = ApiErrorResponse.of(ErrorCode.VALIDATION_ERROR, message, requestId);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, message, request,
+                "Validation failed: {}");
     }
 
     @ExceptionHandler(Exception.class)
@@ -78,12 +69,17 @@ public class GlobalExceptionHandler {
         String requestId = getOrCreateRequestId(request);
         log.error("Unhandled server exception occurred (RequestId: {})", requestId, ex);
         // Do not expose internal stack trace or SQL exception details to customers
-        ApiErrorResponse response = ApiErrorResponse.of(
-                ErrorCode.INTERNAL_SERVER_ERROR,
-                "Đã có lỗi hệ thống xảy ra. Vui lòng thử lại sau.",
-                requestId
-        );
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ApiErrorResponse.of(ErrorCode.INTERNAL_SERVER_ERROR, "Đã có lỗi hệ thống xảy ra. Vui lòng thử lại sau.", requestId));
+    }
+
+    private ResponseEntity<ApiErrorResponse> buildErrorResponse(HttpStatus status, String errorCode, String message,
+                                                                HttpServletRequest request, String warnTemplate) {
+        String requestId = getOrCreateRequestId(request);
+        if (warnTemplate != null) {
+            log.warn(warnTemplate + " (RequestId: {})", message, requestId);
+        }
+        return ResponseEntity.status(status).body(ApiErrorResponse.of(errorCode, message, requestId));
     }
 
     private String getOrCreateRequestId(HttpServletRequest request) {

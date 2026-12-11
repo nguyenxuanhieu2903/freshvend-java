@@ -5,6 +5,7 @@ import com.vendingmachine.dispense.adapter.DeviceEventListener;
 import com.vendingmachine.dispense.dto.DeviceEventMessage;
 import com.vendingmachine.dispense.dto.DispenseCommandMessage;
 import com.vendingmachine.dispense.dto.EventAckMessage;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,6 +16,7 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -30,9 +32,21 @@ public class SimulatedDeviceAdapter implements DeviceAdapter {
     private final Set<UUID> processedCommandIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<UUID> acknowledgedEventIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
-    private DeviceEventListener eventListener;
-    private boolean asyncMode = false;
-    private final ExecutorService executorService = Executors.newCachedThreadPool();
+    private volatile DeviceEventListener eventListener;
+    private final AtomicBoolean asyncMode = new AtomicBoolean(false);
+    private final ExecutorService executorService = new ThreadPoolExecutor(
+            1,
+            4,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(100),
+            runnable -> {
+                Thread thread = new Thread(runnable, "simulated-device-worker");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
 
     public SimulatedDeviceAdapter(
             @Value("${app.dispense.simulator.default-scenario:SUCCESS}") String defaultScenario,
@@ -42,9 +56,14 @@ public class SimulatedDeviceAdapter implements DeviceAdapter {
         } catch (Exception e) {
             this.scenario.set(SimulationScenario.SUCCESS);
         }
-        this.asyncMode = asyncMode;
+        this.asyncMode.set(asyncMode);
         log.info("[SIMULATED ESP32 - NOT REAL HARDWARE] Initialized with scenario: {}, asyncMode: {}",
-                this.scenario.get(), this.asyncMode);
+                this.scenario.get(), this.asyncMode.get());
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executorService.shutdownNow();
     }
 
     public void setEventListener(DeviceEventListener eventListener) {
@@ -61,11 +80,11 @@ public class SimulatedDeviceAdapter implements DeviceAdapter {
     }
 
     public void setAsyncMode(boolean asyncMode) {
-        this.asyncMode = asyncMode;
+        this.asyncMode.set(asyncMode);
     }
 
     public boolean isAsyncMode() {
-        return asyncMode;
+        return asyncMode.get();
     }
 
     public void resetState() {
@@ -107,7 +126,7 @@ public class SimulatedDeviceAdapter implements DeviceAdapter {
 
         Runnable task = () -> executeSimulationTask(command, currentScenario);
 
-        if (asyncMode) {
+        if (asyncMode.get()) {
             executorService.submit(task);
         } else {
             task.run();
