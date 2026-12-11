@@ -30,12 +30,22 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     boolean existsByTransferReference(String transferReference);
 
     @EntityGraph(attributePaths = {"machine", "product"})
+    Optional<Order> findWithDetailsById(UUID id);
+
+    @EntityGraph(attributePaths = {"product"})
+    Optional<Order> findWithProductById(UUID id);
+
+    @EntityGraph(attributePaths = {"machine", "product"})
     Page<Order> findByStatus(OrderStatus status, Pageable pageable);
 
     @EntityGraph(attributePaths = {"machine", "product"})
     Page<Order> findByStatusAndPublicOrderCodeContainingIgnoreCase(OrderStatus status, String orderCode, Pageable pageable);
 
     List<Order> findByStatusAndPaymentExpiresAtBefore(OrderStatus status, Instant cutoff);
+
+    @Query("SELECT o.id FROM Order o WHERE o.status = :status AND o.paymentExpiresAt < :cutoff")
+    List<UUID> findOrderIdsByStatusAndPaymentExpiresAtBefore(@Param("status") OrderStatus status,
+                                                             @Param("cutoff") Instant cutoff);
 
 
     /**
