@@ -18,7 +18,7 @@ import com.vendingmachine.payment.entity.PaymentTransaction;
 import com.vendingmachine.payment.entity.VerificationStatus;
 import com.vendingmachine.payment.repository.PaymentTransactionRepository;
 import com.vendingmachine.product.entity.Product;
-import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -43,20 +43,20 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
     private static final Logger log = LoggerFactory.getLogger(AdminReconciliationServiceImpl.class);
 
     private final OrderRepository orderRepository;
-    private final ProductRepository productRepository;
+    private final InventoryReservationService inventoryReservationService;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final DispenseCommandRepository dispenseCommandRepository;
     private final DeviceEventRepository deviceEventRepository;
     private final ReconciliationAuditLogRepository reconciliationAuditLogRepository;
 
     public AdminReconciliationServiceImpl(OrderRepository orderRepository,
-                                         ProductRepository productRepository,
+                                         InventoryReservationService inventoryReservationService,
                                          PaymentTransactionRepository paymentTransactionRepository,
                                          DispenseCommandRepository dispenseCommandRepository,
                                          DeviceEventRepository deviceEventRepository,
                                          ReconciliationAuditLogRepository reconciliationAuditLogRepository) {
         this.orderRepository = orderRepository;
-        this.productRepository = productRepository;
+        this.inventoryReservationService = inventoryReservationService;
         this.paymentTransactionRepository = paymentTransactionRepository;
         this.dispenseCommandRepository = dispenseCommandRepository;
         this.deviceEventRepository = deviceEventRepository;
@@ -266,25 +266,9 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
                 order.setUpdatedAt(now);
 
                 // Inventory safety rule: Only release reservation IF this order actually currently holds it!
-                if (order.isReservationHeld()) {
-                    if (order.getProduct() != null) {
-                        Product product = productRepository.findByIdForUpdate(order.getProduct().getId())
-                                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND, "Không tìm thấy sản phẩm."));
-
-                        int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-                        if (product.getReservedQuantity() < qty) {
-                            log.error("INVENTORY INCONSISTENCY DETECTED: Order {} holds reservation of {} unit(s), but Product {} has reservedQuantity={}",
-                                    order.getId(), qty, product.getId(), product.getReservedQuantity());
-                            throw new BusinessException(ErrorCode.PRODUCT_OUT_OF_STOCK,
-                                    "Lỗi bất nhất dữ liệu tồn kho giữ chỗ. Vui lòng kiểm tra tồn kho sản phẩm.");
-                        }
-                        product.setReservedQuantity(product.getReservedQuantity() - qty);
-                        productRepository.save(product);
-                        order.setReservationHeld(false);
-                        reservationReleased = true;
-                        log.info("Released reservation for order {} following confirmed refund (product: {}, newReserved: {})",
-                                orderId, product.getName(), product.getReservedQuantity());
-                    }
+                reservationReleased = inventoryReservationService.releaseReservation(order, true, false);
+                if (reservationReleased) {
+                    log.info("Released reservation for order {} following confirmed refund", orderId);
                 } else {
                     log.info("Order {} does not hold an active reservation (already released upon expiration or previous failure); skipping reservation decrement",
                             orderId);

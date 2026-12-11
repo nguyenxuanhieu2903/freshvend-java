@@ -18,7 +18,7 @@ import com.vendingmachine.order.entity.Order;
 import com.vendingmachine.order.entity.OrderStatus;
 import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.product.entity.Product;
-import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,7 +42,7 @@ public class DispenseServiceImpl implements DispenseService {
     private static final Logger log = LoggerFactory.getLogger(DispenseServiceImpl.class);
 
     private final OrderRepository orderRepository;
-    private final ProductRepository productRepository;
+    private final InventoryReservationService inventoryReservationService;
     private final MachineRepository machineRepository;
     private final DispenseCommandRepository dispenseCommandRepository;
     private final DeviceEventRepository deviceEventRepository;
@@ -59,14 +59,14 @@ public class DispenseServiceImpl implements DispenseService {
     private int motorRunMs;
 
     public DispenseServiceImpl(OrderRepository orderRepository,
-                               ProductRepository productRepository,
+                               InventoryReservationService inventoryReservationService,
                                MachineRepository machineRepository,
                                DispenseCommandRepository dispenseCommandRepository,
                                DeviceEventRepository deviceEventRepository,
                                DeviceAdapter deviceAdapter,
                                ObjectMapper objectMapper) {
         this.orderRepository = orderRepository;
-        this.productRepository = productRepository;
+        this.inventoryReservationService = inventoryReservationService;
         this.machineRepository = machineRepository;
         this.dispenseCommandRepository = dispenseCommandRepository;
         this.deviceEventRepository = deviceEventRepository;
@@ -384,62 +384,15 @@ public class DispenseServiceImpl implements DispenseService {
     }
 
     private void deductStockAndReleaseReservation(Order order) {
-        if (order.getProduct() == null) return;
-        UUID productId = order.getProduct().getId();
-        Product product = productRepository.findByIdForUpdate(productId)
-                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-        if (product != null) {
-            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-            
-            // 1. Release reservation if held
-            if (order.isReservationHeld()) {
-                if (product.getReservedQuantity() >= qty) {
-                    product.setReservedQuantity(product.getReservedQuantity() - qty);
-                } else {
-                    log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                            product.getId(), product.getReservedQuantity(), qty);
-                    product.setReservedQuantity(0);
-                }
-                order.setReservationHeld(false);
-            }
-
-            // 2. Deduct physical stock
-            if (product.getStockQuantity() >= qty) {
-                product.setStockQuantity(product.getStockQuantity() - qty);
-            } else {
-                log.error("INVENTORY INCONSISTENCY: Product {} has stockQuantity={} less than order quantity {}",
-                        product.getId(), product.getStockQuantity(), qty);
-                product.setStockQuantity(0);
-            }
-
-            productRepository.save(product);
-            log.info("Product {} ({}) updated: stockQuantity={}, reservedQuantity={}",
-                    product.getId(), product.getName(), product.getStockQuantity(), product.getReservedQuantity());
-        }
+        inventoryReservationService.deductStockAndReleaseReservation(order);
     }
 
     private void releaseReservationWithoutStockDeduction(Order order) {
-        if (order.getProduct() == null) return;
-        UUID productId = order.getProduct().getId();
-        Product product = productRepository.findByIdForUpdate(productId)
-                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-        if (product != null) {
-            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-            if (order.isReservationHeld()) {
-                if (product.getReservedQuantity() >= qty) {
-                    product.setReservedQuantity(product.getReservedQuantity() - qty);
-                } else {
-                    log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                            product.getId(), product.getReservedQuantity(), qty);
-                    product.setReservedQuantity(0);
-                }
-                order.setReservationHeld(false);
-                productRepository.save(product);
-                log.info("Released reservation for order {} without stock deduction (newReserved: {}, stockQuantity: {})",
-                        order.getId(), product.getReservedQuantity(), product.getStockQuantity());
-            } else {
-                log.info("Order {} does not hold an active reservation; skipping release", order.getId());
-            }
+        boolean released = inventoryReservationService.releaseReservation(order, false, true);
+        if (released) {
+            log.info("Released reservation for order {} without stock deduction", order.getId());
+        } else if (!order.isReservationHeld()) {
+            log.info("Order {} does not hold an active reservation; skipping release", order.getId());
         }
     }
 

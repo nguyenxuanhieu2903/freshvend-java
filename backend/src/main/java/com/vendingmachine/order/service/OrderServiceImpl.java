@@ -16,6 +16,7 @@ import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.payment.service.PaymentService;
 import com.vendingmachine.product.entity.Product;
 import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,6 +46,7 @@ public class OrderServiceImpl implements OrderService {
     private final ProductRepository productRepository;
     private final MachineRepository machineRepository;
     private final PaymentService paymentService;
+    private final InventoryReservationService inventoryReservationService;
 
     @Value("${app.order.expiration-minutes:15}")
     private int expirationMinutes;
@@ -52,11 +54,13 @@ public class OrderServiceImpl implements OrderService {
     public OrderServiceImpl(OrderRepository orderRepository,
                             ProductRepository productRepository,
                             MachineRepository machineRepository,
-                            PaymentService paymentService) {
+                            PaymentService paymentService,
+                            InventoryReservationService inventoryReservationService) {
         this.orderRepository = orderRepository;
         this.productRepository = productRepository;
         this.machineRepository = machineRepository;
         this.paymentService = paymentService;
+        this.inventoryReservationService = inventoryReservationService;
     }
 
     @Override
@@ -196,28 +200,14 @@ public class OrderServiceImpl implements OrderService {
         if (updatedRows > 0) {
             // Exactly one thread wins the transition; release reserved stock
             Order order = orderRepository.findById(orderId).orElse(null);
-            if (order != null) {
-                if (order.isReservationHeld()) {
+            if (order != null && order.isReservationHeld()) {
+                boolean released = inventoryReservationService.releaseReservation(order, false, false);
+                if (!released) {
                     order.setReservationHeld(false);
-                    orderRepository.save(order);
-
-                    if (order.getProduct() != null) {
-                        UUID productId = order.getProduct().getId();
-                        Product product = productRepository.findByIdForUpdate(productId)
-                                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-                        if (product != null) {
-                            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-                            if (product.getReservedQuantity() >= qty) {
-                                product.setReservedQuantity(product.getReservedQuantity() - qty);
-                                productRepository.save(product);
-                                log.info("Released stock reservation for expired order {} (product: {}, newReserved: {})",
-                                        orderId, product.getName(), product.getReservedQuantity());
-                            } else {
-                                log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                                        productId, product.getReservedQuantity(), qty);
-                            }
-                        }
-                    }
+                }
+                orderRepository.save(order);
+                if (released) {
+                    log.info("Released stock reservation for expired order {}", orderId);
                 }
             }
             return true;
