@@ -43,7 +43,7 @@ public class VietQrService {
         }
 
         // Build Payload without CRC
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(128);
         sb.append(tlv("00", "01")); // Payload format indicator
         sb.append(tlv("01", "12")); // Point of initiation method: 12 = Dynamic (with amount)
         sb.append(tag38);
@@ -55,11 +55,9 @@ public class VietQrService {
         sb.append(tag62);
         sb.append("6304"); // Tag 63 with length 04
 
-        // Compute CRC-16 CCITT
-        int crc = calculateCrc16Ccitt(sb.toString().getBytes(StandardCharsets.US_ASCII));
-        String crcHex = String.format("%04X", crc);
-
-        return sb.toString() + crcHex;
+        String payloadWithoutCrc = sb.toString();
+        int crc = calculateCrc16Ccitt(payloadWithoutCrc.getBytes(StandardCharsets.US_ASCII));
+        return payloadWithoutCrc + String.format("%04X", crc);
     }
 
     /**
