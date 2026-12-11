@@ -151,7 +151,7 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderResponseDto getOrder(UUID orderId) {
-        Order order = orderRepository.findWithDetailsById(orderId)
+        Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.ORDER_NOT_FOUND, "Đơn hàng không tồn tại."));
 
         // Check and handle expiration if pending and time passed
@@ -196,7 +196,7 @@ public class OrderServiceImpl implements OrderService {
 
         if (updatedRows > 0) {
             // Exactly one thread wins the transition; release reserved stock
-            Order order = orderRepository.findWithProductById(orderId).orElse(null);
+            Order order = orderRepository.findById(orderId).orElse(null);
             if (order != null && order.isReservationHeld()) {
                 boolean released = inventoryReservationService.releaseReservation(order, false, false);
                 if (!released) {
