@@ -24,8 +24,10 @@ public class AdminJwtService {
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final int MIN_SECRET_LENGTH = 32;
     private static final String FORBIDDEN_SAMPLE_SECRET = "vending-machine-prototype-super-secret-admin-key-2026";
+    private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
 
-    private final String secret;
+    private final SecretKeySpec signingKey;
     private final long expirationSeconds;
     private final ObjectMapper objectMapper;
 
@@ -36,7 +38,7 @@ public class AdminJwtService {
             ObjectMapper objectMapper) {
 
         validateSecret(secret, environment);
-        this.secret = secret.trim();
+        this.signingKey = new SecretKeySpec(secret.trim().getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM);
         this.expirationSeconds = expirationSeconds;
         this.objectMapper = objectMapper;
     }
@@ -88,11 +90,11 @@ public class AdminJwtService {
             String headerJson = objectMapper.writeValueAsString(header);
             String payloadJson = objectMapper.writeValueAsString(payload);
 
-            String headerEncoded = Base64.getUrlEncoder().withoutPadding().encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
-            String payloadEncoded = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8));
+            String headerEncoded = URL_ENCODER.encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
+            String payloadEncoded = URL_ENCODER.encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8));
 
             String content = headerEncoded + "." + payloadEncoded;
-            String signature = sign(content, secret);
+            String signature = sign(content);
 
             return content + "." + signature;
         } catch (Exception e) {
@@ -111,14 +113,14 @@ public class AdminJwtService {
         }
 
         String content = parts[0] + "." + parts[1];
-        String expectedSignature = sign(content, secret);
+        String expectedSignature = sign(content);
 
         if (!MessageDigest.isEqual(parts[2].getBytes(StandardCharsets.UTF_8), expectedSignature.getBytes(StandardCharsets.UTF_8))) {
             return null;
         }
 
         try {
-            byte[] payloadBytes = Base64.getUrlDecoder().decode(parts[1]);
+            byte[] payloadBytes = URL_DECODER.decode(parts[1]);
             @SuppressWarnings("unchecked")
             Map<String, Object> claims = objectMapper.readValue(payloadBytes, Map.class);
 
@@ -143,13 +145,12 @@ public class AdminJwtService {
         }
     }
 
-    private String sign(String data, String key) {
+    private String sign(String data) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
-            SecretKeySpec secretKeySpec = new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM);
-            mac.init(secretKeySpec);
+            mac.init(signingKey);
             byte[] rawHmac = mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(rawHmac);
+            return URL_ENCODER.encodeToString(rawHmac);
         } catch (Exception e) {
             throw new RuntimeException("HMAC signing failed", e);
         }

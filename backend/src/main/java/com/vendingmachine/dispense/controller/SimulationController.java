@@ -1,15 +1,19 @@
 package com.vendingmachine.dispense.controller;
 
 import com.vendingmachine.common.ApiResponse;
+import com.vendingmachine.common.exception.BusinessException;
+import com.vendingmachine.common.exception.ErrorCode;
 import com.vendingmachine.dispense.adapter.simulated.SimulatedDeviceAdapter;
 import com.vendingmachine.dispense.adapter.simulated.SimulationScenario;
 import com.vendingmachine.dispense.dto.DeviceEventMessage;
 import com.vendingmachine.dispense.service.DispenseService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -47,13 +51,20 @@ public class SimulationController {
 
     @PostMapping("/mode")
     public ResponseEntity<ApiResponse<Map<String, Object>>> setSimulationMode(@RequestBody Map<String, Object> body) {
-        String scenarioStr = (String) body.get("scenario");
-        if (scenarioStr != null) {
-            SimulationScenario scenario = SimulationScenario.valueOf(scenarioStr.toUpperCase());
-            simulatedDeviceAdapter.setScenario(scenario);
+        if (body == null) {
+            return getSimulationStatus();
+        }
+        Object scenarioObj = body.get("scenario");
+        if (scenarioObj != null) {
+            try {
+                SimulationScenario scenario = SimulationScenario.valueOf(scenarioObj.toString().trim().toUpperCase(Locale.ROOT));
+                simulatedDeviceAdapter.setScenario(scenario);
+            } catch (IllegalArgumentException ex) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Invalid simulation scenario: " + scenarioObj, HttpStatus.BAD_REQUEST);
+            }
         }
 
-        if (body.containsKey("async")) {
+        if (body.containsKey("async") && body.get("async") != null) {
             boolean async = Boolean.parseBoolean(body.get("async").toString());
             simulatedDeviceAdapter.setAsyncMode(async);
         }
