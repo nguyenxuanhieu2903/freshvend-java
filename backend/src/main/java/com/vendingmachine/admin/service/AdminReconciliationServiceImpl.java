@@ -29,8 +29,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class AdminReconciliationServiceImpl implements AdminReconciliationService {
@@ -70,7 +75,31 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
             orders = orderRepository.findByStatus(targetStatus, pageable);
         }
 
-        return orders.map(this::mapToSummaryDto);
+        if (orders.isEmpty()) {
+            return orders.map(order -> mapToSummaryDto(order, null, false));
+        }
+
+        List<UUID> orderIds = orders.getContent().stream()
+                .map(Order::getId)
+                .toList();
+
+        // Batch-load latest dispense command status per order to avoid N+1 queries
+        Map<UUID, String> latestDispenseStatusByOrderId = new HashMap<>();
+        for (DispenseCommand cmd : dispenseCommandRepository.findByOrderIdInOrderByCreatedAtDesc(orderIds)) {
+            if (cmd.getOrder() != null) {
+                latestDispenseStatusByOrderId.putIfAbsent(cmd.getOrder().getId(), cmd.getStatus());
+            }
+        }
+
+        // Batch-load verified payment flags in a single lightweight projection query
+        Set<UUID> verifiedOrderIds = paymentTransactionRepository.findOrderIdsByOrderIdInAndVerificationStatus(
+                orderIds, VerificationStatus.VERIFIED);
+
+        return orders.map(order -> mapToSummaryDto(
+                order,
+                latestDispenseStatusByOrderId.get(order.getId()),
+                verifiedOrderIds.contains(order.getId())
+        ));
     }
 
     @Override
@@ -117,25 +146,33 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         }
 
         // 1. Payment transactions
-        List<PaymentTransaction> transactions = paymentTransactionRepository.findByOrderId(orderId);
-        List<ReconciliationOrderDetailDto.ReconciliationPaymentTxDto> txDtos = new ArrayList<>();
-        for (PaymentTransaction tx : transactions) {
-            txDtos.add(new ReconciliationOrderDetailDto.ReconciliationPaymentTxDto(
-                    tx.getId(),
-                    tx.getProviderTransactionId(),
-                    tx.getAmountVnd(),
-                    tx.getTransferReference(),
-                    tx.getVerificationStatus() != null ? tx.getVerificationStatus().name() : null,
-                    tx.getTransactionStatus(),
-                    tx.getReceivedAt(),
-                    tx.getCreatedAt()
-            ));
-        }
+        List<ReconciliationOrderDetailDto.ReconciliationPaymentTxDto> txDtos = paymentTransactionRepository.findByOrderId(orderId)
+                .stream()
+                .map(tx -> new ReconciliationOrderDetailDto.ReconciliationPaymentTxDto(
+                        tx.getId(),
+                        tx.getProviderTransactionId(),
+                        tx.getAmountVnd(),
+                        tx.getTransferReference(),
+                        tx.getVerificationStatus() != null ? tx.getVerificationStatus().name() : null,
+                        tx.getTransactionStatus(),
+                        tx.getReceivedAt(),
+                        tx.getCreatedAt()
+                ))
+                .toList();
         dto.setPaymentTransactions(txDtos);
 
-        // 2. Dispense commands and device events
+        // 2. Dispense commands and batch-loaded device events (avoids N+1 per command)
         List<DispenseCommand> commands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
-        List<ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto> cmdDtos = new ArrayList<>();
+        List<UUID> commandIds = commands.stream()
+                .map(DispenseCommand::getCommandId)
+                .toList();
+        Map<UUID, List<DeviceEvent>> eventsByCommandId = commandIds.isEmpty()
+                ? Collections.emptyMap()
+                : deviceEventRepository.findByCommandIdInOrderByCreatedAtAsc(commandIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(DeviceEvent::getCommandId));
+
+        List<ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto> cmdDtos = new ArrayList<>(commands.size());
         List<ReconciliationOrderDetailDto.ReconciliationDeviceEventDto> eventDtos = new ArrayList<>();
 
         for (DispenseCommand cmd : commands) {
@@ -152,8 +189,7 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
                     cmd.getCreatedAt()
             ));
 
-            List<DeviceEvent> events = deviceEventRepository.findByCommandIdOrderByCreatedAtAsc(cmd.getCommandId());
-            for (DeviceEvent evt : events) {
+            for (DeviceEvent evt : eventsByCommandId.getOrDefault(cmd.getCommandId(), Collections.emptyList())) {
                 eventDtos.add(new ReconciliationOrderDetailDto.ReconciliationDeviceEventDto(
                         evt.getEventId(),
                         evt.getCommandId(),
@@ -167,21 +203,20 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         dto.setDeviceEvents(eventDtos);
 
         // 3. Reconciliation audit logs
-        List<ReconciliationAuditLog> auditLogs = reconciliationAuditLogRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
-        List<ReconciliationOrderDetailDto.ReconciliationAuditRecordDto> auditDtos = new ArrayList<>();
-        for (ReconciliationAuditLog audit : auditLogs) {
-            String adminUser = audit.getAdminUser() != null ? audit.getAdminUser().getUsername() : "SYSTEM";
-            auditDtos.add(new ReconciliationOrderDetailDto.ReconciliationAuditRecordDto(
-                    audit.getId(),
-                    adminUser,
-                    audit.getAction(),
-                    audit.getPreviousStatus(),
-                    audit.getNewStatus(),
-                    audit.getReason(),
-                    audit.getConfirmationReference(),
-                    audit.getCreatedAt()
-            ));
-        }
+        List<ReconciliationOrderDetailDto.ReconciliationAuditRecordDto> auditDtos = reconciliationAuditLogRepository
+                .findByOrderIdOrderByCreatedAtDesc(orderId)
+                .stream()
+                .map(audit -> new ReconciliationOrderDetailDto.ReconciliationAuditRecordDto(
+                        audit.getId(),
+                        audit.getAdminUser() != null ? audit.getAdminUser().getUsername() : "SYSTEM",
+                        audit.getAction(),
+                        audit.getPreviousStatus(),
+                        audit.getNewStatus(),
+                        audit.getReason(),
+                        audit.getConfirmationReference(),
+                        audit.getCreatedAt()
+                ))
+                .toList();
         dto.setAuditLogs(auditDtos);
 
         return dto;
@@ -312,7 +347,7 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         );
     }
 
-    private ReconciliationOrderSummaryDto mapToSummaryDto(Order order) {
+    private ReconciliationOrderSummaryDto mapToSummaryDto(Order order, String latestDispenseStatus, boolean paymentVerified) {
         ReconciliationOrderSummaryDto dto = new ReconciliationOrderSummaryDto();
         dto.setOrderId(order.getId());
         dto.setPublicOrderCode(order.getPublicOrderCode());
@@ -332,15 +367,9 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
             dto.setSlotNumber(order.getProduct().getSlotNumber());
         }
 
-        List<DispenseCommand> commands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(order.getId());
-        dto.setHasDispenseCommand(!commands.isEmpty());
-        if (!commands.isEmpty()) {
-            dto.setLatestDispenseStatus(commands.get(0).getStatus());
-        }
-
-        List<PaymentTransaction> txList = paymentTransactionRepository.findByOrderId(order.getId());
-        boolean verified = txList.stream().anyMatch(tx -> tx.getVerificationStatus() == VerificationStatus.VERIFIED);
-        dto.setPaymentVerified(verified);
+        dto.setHasDispenseCommand(latestDispenseStatus != null);
+        dto.setLatestDispenseStatus(latestDispenseStatus);
+        dto.setPaymentVerified(paymentVerified);
         dto.setIsReservationHeld(order.isReservationHeld());
 
         return dto;
