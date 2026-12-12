@@ -16,6 +16,7 @@ import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.payment.service.PaymentService;
 import com.vendingmachine.product.entity.Product;
 import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,7 +31,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -38,13 +38,16 @@ public class OrderServiceImpl implements OrderService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderServiceImpl.class);
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String HEX_ALPHABET = "0123456789ABCDEF";
     private static final String ALPHANUMERIC = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneId.of("UTC"));
+    private static final String VERIFICATION_LEVEL_MOTOR_ONLY = "MOTOR_CYCLE_ONLY";
 
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
     private final MachineRepository machineRepository;
     private final PaymentService paymentService;
+    private final InventoryReservationService inventoryReservationService;
 
     @Value("${app.order.expiration-minutes:15}")
     private int expirationMinutes;
@@ -52,11 +55,13 @@ public class OrderServiceImpl implements OrderService {
     public OrderServiceImpl(OrderRepository orderRepository,
                             ProductRepository productRepository,
                             MachineRepository machineRepository,
-                            PaymentService paymentService) {
+                            PaymentService paymentService,
+                            InventoryReservationService inventoryReservationService) {
         this.orderRepository = orderRepository;
         this.productRepository = productRepository;
         this.machineRepository = machineRepository;
         this.paymentService = paymentService;
+        this.inventoryReservationService = inventoryReservationService;
     }
 
     @Override
@@ -80,13 +85,9 @@ public class OrderServiceImpl implements OrderService {
                 .orElse(null);
 
         if (product == null) {
-            // Check if product exists in another machine or doesn't exist
-            Optional<Product> anyProduct = productRepository.findById(request.getProductId());
-            if (anyProduct.isEmpty()) {
-                throw new ResourceNotFoundException(ErrorCode.PRODUCT_NOT_FOUND, "Sản phẩm không tồn tại.");
-            }
-            Product p = anyProduct.get();
-            if (!p.getMachine().getMachineCode().equalsIgnoreCase(request.getMachineId())) {
+            Product existing = productRepository.findById(request.getProductId())
+                    .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.PRODUCT_NOT_FOUND, "Sản phẩm không tồn tại."));
+            if (!existing.getMachine().getMachineCode().equalsIgnoreCase(request.getMachineId())) {
                 throw new BusinessException(ErrorCode.PRODUCT_NOT_IN_MACHINE, "Sản phẩm không có tại máy này.", HttpStatus.UNPROCESSABLE_ENTITY);
             }
             throw new ResourceNotFoundException(ErrorCode.PRODUCT_NOT_FOUND, "Sản phẩm không tồn tại.");
@@ -196,28 +197,14 @@ public class OrderServiceImpl implements OrderService {
         if (updatedRows > 0) {
             // Exactly one thread wins the transition; release reserved stock
             Order order = orderRepository.findById(orderId).orElse(null);
-            if (order != null) {
-                if (order.isReservationHeld()) {
+            if (order != null && order.isReservationHeld()) {
+                boolean released = inventoryReservationService.releaseReservation(order, false, false);
+                if (!released) {
                     order.setReservationHeld(false);
-                    orderRepository.save(order);
-
-                    if (order.getProduct() != null) {
-                        UUID productId = order.getProduct().getId();
-                        Product product = productRepository.findByIdForUpdate(productId)
-                                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-                        if (product != null) {
-                            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-                            if (product.getReservedQuantity() >= qty) {
-                                product.setReservedQuantity(product.getReservedQuantity() - qty);
-                                productRepository.save(product);
-                                log.info("Released stock reservation for expired order {} (product: {}, newReserved: {})",
-                                        orderId, product.getName(), product.getReservedQuantity());
-                            } else {
-                                log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                                        productId, product.getReservedQuantity(), qty);
-                            }
-                        }
-                    }
+                }
+                orderRepository.save(order);
+                if (released) {
+                    log.info("Released stock reservation for expired order {}", orderId);
                 }
             }
             return true;
@@ -232,17 +219,16 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public int cleanupExpiredOrders() {
         Instant now = Instant.now();
-        List<Order> expiredOrders = orderRepository.findByStatusAndPaymentExpiresAtBefore(
+        List<UUID> expiredOrderIds = orderRepository.findOrderIdsByStatusAndPaymentExpiresAtBefore(
                 OrderStatus.PENDING_PAYMENT, now);
 
-        if (expiredOrders.isEmpty()) {
+        if (expiredOrderIds.isEmpty()) {
             return 0;
         }
 
         int count = 0;
-        for (Order order : expiredOrders) {
-            boolean expired = expireOrderIfPending(order.getId());
-            if (expired) {
+        for (UUID expiredOrderId : expiredOrderIds) {
+            if (expireOrderIfPending(expiredOrderId)) {
                 count++;
             }
         }
@@ -272,20 +258,19 @@ public class OrderServiceImpl implements OrderService {
     private String generateUniquePublicOrderCode(String machineCode) {
         String datePart = DATE_FORMATTER.format(Instant.now());
         for (int i = 0; i < 5; i++) {
-            String suffix = randomHexString(4);
+            String suffix = generateRandomCode(HEX_ALPHABET, 4);
             String code = String.format("%s-%s-%s", machineCode, datePart, suffix);
             if (!orderRepository.existsByPublicOrderCode(code)) {
                 return code;
             }
         }
-        // Fallback with timestamp millisecond
         return String.format("%s-%s-%04X", machineCode, datePart, RANDOM.nextInt(0x10000));
     }
 
     private String generateUniqueTransferReference(String machineCode) {
         for (int i = 0; i < 5; i++) {
-            String suffix = randomAlphanumericString(4);
-            String ref = String.format("%s%s", machineCode, suffix);
+            String suffix = generateRandomCode(ALPHANUMERIC, 4);
+            String ref = machineCode + suffix;
             if (!orderRepository.existsByTransferReference(ref)) {
                 return ref;
             }
@@ -293,44 +278,32 @@ public class OrderServiceImpl implements OrderService {
         return String.format("%s%04X", machineCode, RANDOM.nextInt(0x10000));
     }
 
-    private String randomHexString(int length) {
+    private String generateRandomCode(String alphabet, int length) {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) {
-            sb.append(Integer.toHexString(RANDOM.nextInt(16)).toUpperCase());
+            sb.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
         }
         return sb.toString();
     }
-
-    private String randomAlphanumericString(int length) {
-        StringBuilder sb = new StringBuilder(length);
-        for (int i = 0; i < length; i++) {
-            sb.append(ALPHANUMERIC.charAt(RANDOM.nextInt(ALPHANUMERIC.length())));
-        }
-        return sb.toString();
-    }
-
-
 
     private OrderResponseDto.OrderDispensingDto buildDispensingDto(Order order) {
-        String result = null;
-        String verificationLevel = null;
-        String message = null;
-
-        if (order.getStatus() == OrderStatus.COMPLETED) {
-            result = "SUCCESS";
-            verificationLevel = "MOTOR_CYCLE_ONLY";
-            message = "Sản phẩm đã được nhả ra. Vui lòng lấy hàng tại ngăn dưới.";
-        } else if (order.getStatus() == OrderStatus.DISPENSE_FAILED) {
-            result = "FAILURE";
-            verificationLevel = "MOTOR_CYCLE_ONLY";
-            message = "Máy có thể gặp sự cố khi nhả hàng. Vui lòng liên hệ nhân viên hỗ trợ và không thanh toán thêm lần nữa.";
-        } else if (order.getStatus() == OrderStatus.NEEDS_RECONCILIATION) {
-            result = null;
-            verificationLevel = "MOTOR_CYCLE_ONLY";
-            message = "Đơn hàng của bạn đang được kiểm tra. Vui lòng không thanh toán thêm lần nữa và liên hệ nhân viên nếu cần hỗ trợ.";
-        } else if (order.getStatus() == OrderStatus.DISPENSING) {
-            message = "Đang chuẩn bị sản phẩm cho bạn...";
-        }
+        OrderStatus status = order.getStatus();
+        String result = switch (status) {
+            case COMPLETED -> "SUCCESS";
+            case DISPENSE_FAILED -> "FAILURE";
+            default -> null;
+        };
+        String verificationLevel = (status == OrderStatus.COMPLETED
+                || status == OrderStatus.DISPENSE_FAILED
+                || status == OrderStatus.NEEDS_RECONCILIATION)
+                ? VERIFICATION_LEVEL_MOTOR_ONLY
+                : null;
+        String message = (status == OrderStatus.COMPLETED
+                || status == OrderStatus.DISPENSE_FAILED
+                || status == OrderStatus.NEEDS_RECONCILIATION
+                || status == OrderStatus.DISPENSING)
+                ? determineCustomerStatusMessage(order)
+                : null;
 
         return new OrderResponseDto.OrderDispensingDto(
                 order.getDispensingStartedAt(),

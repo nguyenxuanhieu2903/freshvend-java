@@ -17,6 +17,7 @@ import com.vendingmachine.order.entity.OrderStatus;
 import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.product.entity.Product;
 import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,8 @@ class DispenseServiceTest {
     void setUp() {
         ReflectionTestUtils.setField(dispenseService, "commandTimeoutSeconds", 45);
         ReflectionTestUtils.setField(dispenseService, "motorRunMs", 800);
+        ReflectionTestUtils.setField(dispenseService, "inventoryReservationService",
+                new InventoryReservationService(productRepository));
 
         sampleMachine = new Machine(UUID.randomUUID(), "VM001", "Máy thử nghiệm", MachineStatus.ACTIVE, null);
         sampleProduct = new Product(UUID.randomUUID(), sampleMachine, "Coca Cola", "Nước ngọt", "https://img.com",

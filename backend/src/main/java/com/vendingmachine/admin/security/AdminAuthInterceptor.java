@@ -13,12 +13,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 public class AdminAuthInterceptor implements HandlerInterceptor {
 
     private static final Logger log = LoggerFactory.getLogger(AdminAuthInterceptor.class);
     public static final String CURRENT_ADMIN_ATTR = "currentAdminUser";
+    private static final Set<String> STATE_CHANGING_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
 
     private final AdminJwtService adminJwtService;
     private final AdminUserRepository adminUserRepository;
@@ -72,8 +75,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
         }
 
         // 6. CSRF Protection for state-changing HTTP methods (POST, PUT, PATCH, DELETE)
-        if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)
-                || "PATCH".equalsIgnoreCase(method) || "DELETE".equalsIgnoreCase(method)) {
+        if (method != null && STATE_CHANGING_METHODS.contains(method.toUpperCase(Locale.ROOT))) {
             String requestedWith = request.getHeader("X-Requested-With");
             if (!"XMLHttpRequest".equalsIgnoreCase(requestedWith)) {
                 log.warn("CSRF check failed for {} {}: Missing or invalid X-Requested-With header", method, path);

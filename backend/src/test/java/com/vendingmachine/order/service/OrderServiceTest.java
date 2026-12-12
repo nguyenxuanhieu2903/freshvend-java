@@ -15,6 +15,7 @@ import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.payment.service.PaymentService;
 import com.vendingmachine.product.entity.Product;
 import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,8 @@ class OrderServiceTest {
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(orderService, "expirationMinutes", 15);
+        ReflectionTestUtils.setField(orderService, "inventoryReservationService",
+                new InventoryReservationService(productRepository));
 
         machineId = UUID.randomUUID();
         activeMachine = new Machine();
@@ -372,8 +375,8 @@ class OrderServiceTest {
         inStockProduct.setReservedQuantity(1);
         expiredOrder.setQuantity(1);
 
-        when(orderRepository.findByStatusAndPaymentExpiresAtBefore(eq(OrderStatus.PENDING_PAYMENT), any(Instant.class)))
-                .thenReturn(List.of(expiredOrder));
+        when(orderRepository.findOrderIdsByStatusAndPaymentExpiresAtBefore(eq(OrderStatus.PENDING_PAYMENT), any(Instant.class)))
+                .thenReturn(List.of(orderId));
         when(orderRepository.updateOrderStatusIfExpected(eq(orderId), eq(OrderStatus.PENDING_PAYMENT), eq(OrderStatus.EXPIRED), any(Instant.class)))
                 .thenReturn(1);
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(expiredOrder));

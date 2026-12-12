@@ -22,6 +22,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
@@ -42,6 +44,14 @@ public class PaymentServiceImpl implements PaymentService {
     private static final Logger log = LoggerFactory.getLogger(PaymentServiceImpl.class);
     private static final Pattern REF_PATTERN = Pattern.compile("(?i)(VM[A-Z0-9_-]+)");
     private static final DateTimeFormatter SEPAY_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final int LOCK_STRIPES = 256;
+    private static final Object[] TX_LOCKS = new Object[LOCK_STRIPES];
+
+    static {
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            TX_LOCKS[i] = new Object();
+        }
+    }
 
     private final OrderRepository orderRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
@@ -141,8 +151,8 @@ public class PaymentServiceImpl implements PaymentService {
             return SePayWebhookResponseDto.ok("Non-incoming transaction ignored");
         }
 
-        // Mutual exclusion per provider transaction ID to prevent concurrent duplicates from colliding
-        synchronized (("SEPAY_TX_" + providerTxId).intern()) {
+        // Mutual exclusion via striped lock pool (avoids JVM String.intern() pool growth)
+        synchronized (lockForTransaction(providerTxId)) {
             if (paymentTransactionRepository.existsByProviderAndProviderTransactionId("SEPAY", providerTxId)) {
                 log.info("Duplicate SePay transaction ID {} verified in sync block; returning idempotent success", providerTxId);
                 return SePayWebhookResponseDto.ok("Duplicate transaction ignored");
@@ -179,17 +189,8 @@ public class PaymentServiceImpl implements PaymentService {
             return SePayWebhookResponseDto.ok("Unmatched transfer reference recorded");
         }
 
-        // 5. Match Order with Pessimistic Lock
-        Optional<Order> orderOpt;
-        try {
-            orderOpt = orderRepository.findByTransferReferenceForUpdate(transferRef);
-        } catch (Exception e) {
-            orderOpt = orderRepository.findByTransferReference(transferRef);
-        }
-
-        if (orderOpt.isEmpty()) {
-            orderOpt = orderRepository.findByTransferReference(transferRef);
-        }
+        // 5. Match Order with Pessimistic Lock (falls back to non-locking lookup when dialect/mocks omit lock query)
+        Optional<Order> orderOpt = findOrderForPayment(transferRef);
 
         if (orderOpt.isEmpty()) {
             saveTransaction(providerTxId, null, receivedAmount, transferRef, receivedAt,
@@ -212,7 +213,6 @@ public class PaymentServiceImpl implements PaymentService {
 
         // 7. Check current order status
         if (order.getStatus() == OrderStatus.PAID) {
-            // Already paid: customer transferred multiple times
             saveTransaction(providerTxId, order, receivedAmount, transferRef, receivedAt,
                     rawPayloadJson, VerificationStatus.DUPLICATE, "SUCCESS");
             log.warn("Multiple payments for already PAID order {}: recorded transaction {}",
@@ -221,10 +221,8 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         if (order.getStatus() == OrderStatus.EXPIRED || Instant.now().isAfter(order.getPaymentExpiresAt())) {
-            // Late payment: order expired before payment arrived
             saveTransaction(providerTxId, order, receivedAmount, transferRef, receivedAt,
                     rawPayloadJson, VerificationStatus.LATE_PAYMENT, "LATE_PAYMENT");
-            // Mark order for reconciliation so operator can inspect and refund/remedy
             orderRepository.updateOrderStatusIfExpected(order.getId(), OrderStatus.EXPIRED, OrderStatus.NEEDS_RECONCILIATION, Instant.now());
             log.warn("Late payment received for EXPIRED order {}. Marked as NEEDS_RECONCILIATION", order.getId());
             return SePayWebhookResponseDto.ok("Late payment recorded for reconciliation");
@@ -236,55 +234,76 @@ public class PaymentServiceImpl implements PaymentService {
             int updatedRows = orderRepository.markOrderAsPaidIfPending(order.getId(), now, now);
 
             if (updatedRows == 1) {
-                // Stock reservation is KEPT in Phase 5 per specification (stock_quantity is not deducted here)
                 saveTransaction(providerTxId, order, receivedAmount, transferRef, receivedAt,
                         rawPayloadJson, VerificationStatus.VERIFIED, "SUCCESS");
                 log.info("Order {} successfully verified and marked as PAID (Tx: {}, Amount: {} VND)",
                         order.getId(), providerTxId, receivedAmount);
 
-                if (autoTriggerDispense && dispenseService != null) {
-                    if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-                        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                                new org.springframework.transaction.support.TransactionSynchronization() {
-                                    @Override
-                                    public void afterCommit() {
-                                        try {
-                                            dispenseService.triggerDispensing(order.getId());
-                                        } catch (Exception e) {
-                                            log.error("Failed to auto-trigger dispensing for order {}", order.getId(), e);
-                                        }
-                                    }
-                                });
-                    } else {
-                        try {
-                            dispenseService.triggerDispensing(order.getId());
-                        } catch (Exception e) {
-                            log.error("Failed to auto-trigger dispensing for order {}", order.getId(), e);
-                        }
-                    }
-                }
-
+                scheduleAutoDispense(order.getId());
                 return SePayWebhookResponseDto.ok("Payment verified and order marked as PAID");
-            } else {
-                // Another thread transitioned order in between (e.g. concurrent expiration or duplicate webhook)
-                Order freshOrder = orderRepository.findById(order.getId()).orElse(order);
-                if (freshOrder.getStatus() == OrderStatus.EXPIRED) {
-                    saveTransaction(providerTxId, freshOrder, receivedAmount, transferRef, receivedAt,
-                            rawPayloadJson, VerificationStatus.LATE_PAYMENT, "LATE_PAYMENT");
-                    orderRepository.updateOrderStatusIfExpected(freshOrder.getId(), OrderStatus.EXPIRED, OrderStatus.NEEDS_RECONCILIATION, now);
-                    return SePayWebhookResponseDto.ok("Late payment recorded");
-                } else {
-                    saveTransaction(providerTxId, freshOrder, receivedAmount, transferRef, receivedAt,
-                            rawPayloadJson, VerificationStatus.DUPLICATE, "SUCCESS");
-                    return SePayWebhookResponseDto.ok("Concurrent duplicate payment recorded");
-                }
             }
+            return handleConcurrentTransition(order, providerTxId, receivedAmount, transferRef, receivedAt, rawPayloadJson, now);
         }
 
         // Catch-all for other states (e.g. CANCELLED, NEEDS_RECONCILIATION)
         saveTransaction(providerTxId, order, receivedAmount, transferRef, receivedAt,
                 rawPayloadJson, VerificationStatus.UNMATCHED, "IRREGULAR");
         return SePayWebhookResponseDto.ok("Transaction recorded for irregular order status");
+    }
+
+    private Object lockForTransaction(String providerTxId) {
+        return TX_LOCKS[Math.floorMod(providerTxId.hashCode(), LOCK_STRIPES)];
+    }
+
+    private Optional<Order> findOrderForPayment(String transferRef) {
+        try {
+            Optional<Order> locked = orderRepository.findByTransferReferenceForUpdate(transferRef);
+            if (locked.isPresent()) {
+                return locked;
+            }
+        } catch (Exception ignored) {
+            // Fall back to standard lookup if pessimistic lock query is unsupported
+        }
+        return orderRepository.findByTransferReference(transferRef);
+    }
+
+    private SePayWebhookResponseDto handleConcurrentTransition(Order order, String providerTxId, int receivedAmount,
+                                                             String transferRef, Instant receivedAt,
+                                                             String rawPayloadJson, Instant now) {
+        Order freshOrder = orderRepository.findById(order.getId()).orElse(order);
+        if (freshOrder.getStatus() == OrderStatus.EXPIRED) {
+            saveTransaction(providerTxId, freshOrder, receivedAmount, transferRef, receivedAt,
+                    rawPayloadJson, VerificationStatus.LATE_PAYMENT, "LATE_PAYMENT");
+            orderRepository.updateOrderStatusIfExpected(freshOrder.getId(), OrderStatus.EXPIRED, OrderStatus.NEEDS_RECONCILIATION, now);
+            return SePayWebhookResponseDto.ok("Late payment recorded");
+        }
+        saveTransaction(providerTxId, freshOrder, receivedAmount, transferRef, receivedAt,
+                rawPayloadJson, VerificationStatus.DUPLICATE, "SUCCESS");
+        return SePayWebhookResponseDto.ok("Concurrent duplicate payment recorded");
+    }
+
+    private void scheduleAutoDispense(UUID orderId) {
+        if (!autoTriggerDispense || dispenseService == null) {
+            return;
+        }
+        Runnable triggerTask = () -> {
+            try {
+                dispenseService.triggerDispensing(orderId);
+            } catch (Exception e) {
+                log.error("Failed to auto-trigger dispensing for order {}", orderId, e);
+            }
+        };
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    triggerTask.run();
+                }
+            });
+        } else {
+            triggerTask.run();
+        }
     }
 
     private void authenticateWebhook(String authHeader) {
@@ -318,23 +337,16 @@ public class PaymentServiceImpl implements PaymentService {
             return payload.getCode().trim();
         }
 
-        String content = payload.getContent();
-        if (content != null && !content.isBlank()) {
-            Matcher matcher = REF_PATTERN.matcher(content);
-            if (matcher.find()) {
-                return matcher.group(1);
-            }
-        }
+        String fromContent = extractReferenceFromText(payload.getContent());
+        return fromContent != null ? fromContent : extractReferenceFromText(payload.getDescription());
+    }
 
-        String description = payload.getDescription();
-        if (description != null && !description.isBlank()) {
-            Matcher matcher = REF_PATTERN.matcher(description);
-            if (matcher.find()) {
-                return matcher.group(1);
-            }
+    private String extractReferenceFromText(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
         }
-
-        return null;
+        Matcher matcher = REF_PATTERN.matcher(text);
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     private void saveTransaction(String providerTxId, Order order, int amountVnd, String transferRef,

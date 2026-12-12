@@ -11,6 +11,7 @@ import com.vendingmachine.dispense.adapter.mqtt.MqttDeviceAdapter;
 import com.vendingmachine.dispense.adapter.simulated.SimulatedDeviceAdapter;
 import com.vendingmachine.dispense.dto.*;
 import com.vendingmachine.dispense.entity.DispenseCommand;
+import com.vendingmachine.dispense.entity.DispenseCommandStatus;
 import com.vendingmachine.dispense.repository.DispenseCommandRepository;
 import com.vendingmachine.machine.entity.Machine;
 import com.vendingmachine.machine.repository.MachineRepository;
@@ -18,7 +19,7 @@ import com.vendingmachine.order.entity.Order;
 import com.vendingmachine.order.entity.OrderStatus;
 import com.vendingmachine.order.repository.OrderRepository;
 import com.vendingmachine.product.entity.Product;
-import com.vendingmachine.product.repository.ProductRepository;
+import com.vendingmachine.product.service.InventoryReservationService;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,9 +41,15 @@ import java.util.*;
 public class DispenseServiceImpl implements DispenseService {
 
     private static final Logger log = LoggerFactory.getLogger(DispenseServiceImpl.class);
+    private static final String EVENT_COMMAND_ACCEPTED = "COMMAND_ACCEPTED";
+    private static final String EVENT_COMMAND_REJECTED = "COMMAND_REJECTED";
+    private static final String EVENT_DISPENSE_RESULT = "DISPENSE_RESULT";
+    private static final String RESULT_SUCCESS = "SUCCESS";
+    private static final String RESULT_FAILURE = "FAILURE";
+    private static final String RESULT_UNCERTAIN = "UNCERTAIN";
 
     private final OrderRepository orderRepository;
-    private final ProductRepository productRepository;
+    private final InventoryReservationService inventoryReservationService;
     private final MachineRepository machineRepository;
     private final DispenseCommandRepository dispenseCommandRepository;
     private final DeviceEventRepository deviceEventRepository;
@@ -59,14 +66,14 @@ public class DispenseServiceImpl implements DispenseService {
     private int motorRunMs;
 
     public DispenseServiceImpl(OrderRepository orderRepository,
-                               ProductRepository productRepository,
+                               InventoryReservationService inventoryReservationService,
                                MachineRepository machineRepository,
                                DispenseCommandRepository dispenseCommandRepository,
                                DeviceEventRepository deviceEventRepository,
                                DeviceAdapter deviceAdapter,
                                ObjectMapper objectMapper) {
         this.orderRepository = orderRepository;
-        this.productRepository = productRepository;
+        this.inventoryReservationService = inventoryReservationService;
         this.machineRepository = machineRepository;
         this.dispenseCommandRepository = dispenseCommandRepository;
         this.deviceEventRepository = deviceEventRepository;
@@ -111,13 +118,13 @@ public class DispenseServiceImpl implements DispenseService {
         // Rule 1: Only eligible PAID orders may start dispensing
         if (order.getStatus() != OrderStatus.PAID) {
             if (order.getStatus() == OrderStatus.DISPENSING) {
-                // Already dispensing - return existing command
-                List<DispenseCommand> existing = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
-                UUID cmdId = existing.isEmpty() ? null : existing.get(0).getCommandId();
-                return new DispenseTriggerResponseDto(orderId, cmdId, "DISPENSING", "Đơn hàng đang trong quá trình xuất hàng.");
+                UUID cmdId = dispenseCommandRepository.findFirstByOrderIdOrderByCreatedAtDesc(orderId)
+                        .map(DispenseCommand::getCommandId)
+                        .orElse(null);
+                return new DispenseTriggerResponseDto(orderId, cmdId, OrderStatus.DISPENSING.name(), "Đơn hàng đang trong quá trình xuất hàng.");
             }
             if (order.getStatus() == OrderStatus.COMPLETED) {
-                return new DispenseTriggerResponseDto(orderId, null, "COMPLETED", "Đơn hàng đã hoàn tất xuất hàng.");
+                return new DispenseTriggerResponseDto(orderId, null, OrderStatus.COMPLETED.name(), "Đơn hàng đã hoàn tất xuất hàng.");
             }
             throw new BusinessException(ErrorCode.ORDER_NOT_PAID,
                     "Chỉ đơn hàng đã thanh toán mới được phép xuất hàng. Trạng thái hiện tại: " + order.getStatus(),
@@ -127,9 +134,9 @@ public class DispenseServiceImpl implements DispenseService {
         // Check if there is already an active command for this order
         List<DispenseCommand> existingCommands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
         for (DispenseCommand existing : existingCommands) {
-            if ("PENDING".equals(existing.getStatus()) || "PUBLISHED".equals(existing.getStatus()) || "ACKNOWLEDGED".equals(existing.getStatus())) {
+            if (DispenseCommandStatus.isActiveStatus(existing.getStatus())) {
                 log.info("Order {} already has active dispense command {}", orderId, existing.getCommandId());
-                return new DispenseTriggerResponseDto(orderId, existing.getCommandId(), "DISPENSING", "Đã có lệnh xuất hàng đang xử lý.");
+                return new DispenseTriggerResponseDto(orderId, existing.getCommandId(), OrderStatus.DISPENSING.name(), "Đã có lệnh xuất hàng đang xử lý.");
             }
         }
 
@@ -141,52 +148,47 @@ public class DispenseServiceImpl implements DispenseService {
 
         Integer slotNumber = product.getSlotNumber();
         String machineCode = machine.getMachineCode();
-
-        // 1. Transition Order to DISPENSING
         Instant now = Instant.now();
-        order.setStatus(OrderStatus.DISPENSING);
+        UUID commandId = UUID.randomUUID();
+        boolean isOnline = deviceAdapter.isDeviceOnline(machineCode);
+
         order.setDispensingStartedAt(now);
         order.setUpdatedAt(now);
-        orderRepository.save(order);
 
-        // 2. Create and persist DispenseCommand in PENDING state
-        UUID commandId = UUID.randomUUID();
         DispenseCommand command = new DispenseCommand();
         command.setCommandId(commandId);
         command.setOrder(order);
         command.setMachine(machine);
         command.setSlotNumber(slotNumber);
-        command.setStatus("PENDING");
         command.setAttemptCount(1);
         command.setCreatedAt(now);
-        dispenseCommandRepository.save(command);
 
-        log.info("Created DispenseCommand {} for order {}, machine {}, slot {}",
-                commandId, orderId, machineCode, slotNumber);
-
-        // 3. Check if device is online before dispatching
-        boolean isOnline = deviceAdapter.isDeviceOnline(machineCode);
         if (!isOnline) {
             log.warn("Device {} is OFFLINE. Cannot publish command {}. Transitioning order to NEEDS_RECONCILIATION",
                     machineCode, commandId);
-            command.setStatus("FAILED");
-            command.setFailureCode("DEVICE_OFFLINE");
+            command.setStatus(DispenseCommandStatus.FAILED.name());
+            command.setFailureCode(ErrorCode.DEVICE_OFFLINE);
             command.setFailureMessage("Device is offline. Safe hold for manual reconciliation.");
             command.setFinishedAt(now);
             dispenseCommandRepository.save(command);
 
             order.setStatus(OrderStatus.NEEDS_RECONCILIATION);
-            order.setUpdatedAt(now);
             orderRepository.save(order);
 
-            return new DispenseTriggerResponseDto(orderId, commandId, "NEEDS_RECONCILIATION",
+            return new DispenseTriggerResponseDto(orderId, commandId, OrderStatus.NEEDS_RECONCILIATION.name(),
                     "Thiết bị đang ngoại tuyến. Đơn hàng chuyển sang trạng thái đối soát an toàn.");
         }
 
-        // 4. Publish command via device adapter
-        command.setStatus("PUBLISHED");
+        // Persist DISPENSING order and PUBLISHED command once prior to dispatching via adapter
+        order.setStatus(OrderStatus.DISPENSING);
+        orderRepository.save(order);
+
+        command.setStatus(DispenseCommandStatus.PUBLISHED.name());
         command.setPublishedAt(now);
         dispenseCommandRepository.save(command);
+
+        log.info("Created DispenseCommand {} for order {}, machine {}, slot {}",
+                commandId, orderId, machineCode, slotNumber);
 
         DispenseCommandMessage message = new DispenseCommandMessage(
                 commandId,
@@ -197,11 +199,9 @@ public class DispenseServiceImpl implements DispenseService {
                 now.plusSeconds(commandTimeoutSeconds),
                 Map.of("motorRunMs", motorRunMs)
         );
-
-        // Send via adapter
         deviceAdapter.sendDispenseCommand(message);
 
-        return new DispenseTriggerResponseDto(orderId, commandId, "DISPENSING", "Lệnh xuất hàng đã được phát tới máy.");
+        return new DispenseTriggerResponseDto(orderId, commandId, OrderStatus.DISPENSING.name(), "Lệnh xuất hàng đã được phát tới máy.");
     }
 
     @Override
@@ -263,14 +263,12 @@ public class DispenseServiceImpl implements DispenseService {
         }
 
         // 3. Process event type
-        if ("COMMAND_ACCEPTED".equalsIgnoreCase(eventType)) {
-            handleCommandAccepted(command, event);
-        } else if ("COMMAND_REJECTED".equalsIgnoreCase(eventType)) {
-            handleCommandRejected(command, order, event);
-        } else if ("DISPENSE_RESULT".equalsIgnoreCase(eventType)) {
-            handleDispenseResult(command, order, event);
-        } else {
-            log.warn("Unknown event type: {}", eventType);
+        String normalizedType = eventType != null ? eventType.toUpperCase(Locale.ROOT) : "";
+        switch (normalizedType) {
+            case EVENT_COMMAND_ACCEPTED -> handleCommandAccepted(command, event);
+            case EVENT_COMMAND_REJECTED -> handleCommandRejected(command, order, event);
+            case EVENT_DISPENSE_RESULT -> handleDispenseResult(command, order, event);
+            default -> log.warn("Unknown event type: {}", eventType);
         }
 
         // 4. Commit-First Policy: Publish EVENT_ACK strictly AFTER database transaction commits
@@ -278,8 +276,9 @@ public class DispenseServiceImpl implements DispenseService {
     }
 
     private void handleCommandAccepted(DispenseCommand command, DeviceEventMessage event) {
-        if ("PENDING".equals(command.getStatus()) || "PUBLISHED".equals(command.getStatus())) {
-            command.setStatus("ACKNOWLEDGED");
+        if (DispenseCommandStatus.PENDING.name().equals(command.getStatus())
+                || DispenseCommandStatus.PUBLISHED.name().equals(command.getStatus())) {
+            command.setStatus(DispenseCommandStatus.ACKNOWLEDGED.name());
             command.setAcknowledgedAt(event.getTimestamp() != null ? event.getTimestamp() : Instant.now());
             dispenseCommandRepository.save(command);
             log.info("Dispense command {} marked as ACKNOWLEDGED", command.getCommandId());
@@ -290,7 +289,7 @@ public class DispenseServiceImpl implements DispenseService {
         String reason = event.getRejectionReason() != null ? event.getRejectionReason() : "UNKNOWN_REJECTION";
         log.warn("Dispense command {} REJECTED by device: {}", command.getCommandId(), reason);
 
-        command.setStatus("REJECTED");
+        command.setStatus(DispenseCommandStatus.REJECTED.name());
         command.setFailureCode(reason);
         command.setFinishedAt(Instant.now());
         dispenseCommandRepository.save(command);
@@ -312,134 +311,79 @@ public class DispenseServiceImpl implements DispenseService {
     }
 
     private void handleDispenseResult(DispenseCommand command, Order order, DeviceEventMessage event) {
-        String result = event.getResult();
+        String result = event.getResult() != null ? event.getResult().toUpperCase(Locale.ROOT) : "";
         Instant now = Instant.now();
 
-        if ("SUCCESS".equalsIgnoreCase(result)) {
-            // Idempotent check
-            if (order.getStatus() == OrderStatus.COMPLETED) {
-                log.info("Order {} is already COMPLETED; skipping duplicate stock deduction", order.getId());
-                return;
+        switch (result) {
+            case RESULT_SUCCESS -> {
+                if (order.getStatus() == OrderStatus.COMPLETED) {
+                    log.info("Order {} is already COMPLETED; skipping duplicate stock deduction", order.getId());
+                    return;
+                }
+
+                command.setStatus(DispenseCommandStatus.COMPLETED.name());
+                command.setFinishedAt(now);
+                dispenseCommandRepository.save(command);
+
+                deductStockAndReleaseReservation(order);
+
+                order.setStatus(OrderStatus.COMPLETED);
+                order.setCompletedAt(now);
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
+
+                log.info("Order {} COMPLETED. Physical stock deducted and reservation cleared. Verification: {}",
+                        order.getId(), event.getVerificationLevel());
             }
+            case RESULT_FAILURE -> {
+                if (order.getStatus() == OrderStatus.DISPENSE_FAILED) {
+                    log.info("Order {} is already DISPENSE_FAILED; skipping duplicate failure processing", order.getId());
+                    return;
+                }
 
-            // Confirmed successful dispensing:
-            // 1. Command status -> COMPLETED
-            command.setStatus("COMPLETED");
-            command.setFinishedAt(now);
-            dispenseCommandRepository.save(command);
+                command.setStatus(DispenseCommandStatus.FAILED.name());
+                command.setFailureCode(event.getFailureCode());
+                command.setFailureMessage(event.getFailureMessage());
+                command.setFinishedAt(now);
+                dispenseCommandRepository.save(command);
 
-            // 2. Inventory consistency rule:
-            // Deduct stock_quantity and release reserved_quantity exactly once after confirmed successful dispensing.
-            deductStockAndReleaseReservation(order);
+                releaseReservationWithoutStockDeduction(order);
 
-            // 3. Order status -> COMPLETED (saved together with reservationHeld status)
-            order.setStatus(OrderStatus.COMPLETED);
-            order.setCompletedAt(now);
-            order.setUpdatedAt(now);
-            orderRepository.save(order);
+                order.setStatus(OrderStatus.DISPENSE_FAILED);
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
 
-            log.info("Order {} COMPLETED. Physical stock deducted and reservation cleared. Verification: {}",
-                    order.getId(), event.getVerificationLevel());
-
-        } else if ("FAILURE".equalsIgnoreCase(result)) {
-            // Confirmed dispensing failure
-            if (order.getStatus() == OrderStatus.DISPENSE_FAILED) {
-                log.info("Order {} is already DISPENSE_FAILED; skipping duplicate failure processing", order.getId());
-                return;
+                log.warn("Order {} marked as DISPENSE_FAILED. FailureCode: {}, Reason: {}. Reservation released.",
+                        order.getId(), event.getFailureCode(), event.getFailureMessage());
             }
+            case RESULT_UNCERTAIN -> {
+                order.setStatus(OrderStatus.NEEDS_RECONCILIATION);
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
 
-            command.setStatus("FAILED");
-            command.setFailureCode(event.getFailureCode());
-            command.setFailureMessage(event.getFailureMessage());
-            command.setFinishedAt(now);
-            dispenseCommandRepository.save(command);
+                command.setStatus(DispenseCommandStatus.UNCERTAIN.name());
+                command.setFailureCode(event.getFailureCode());
+                command.setFailureMessage(event.getFailureMessage());
+                command.setFinishedAt(now);
+                dispenseCommandRepository.save(command);
 
-            // Confirmed failure: do NOT deduct stock_quantity. Release reserved_quantity back to available pool.
-            releaseReservationWithoutStockDeduction(order);
-
-            order.setStatus(OrderStatus.DISPENSE_FAILED);
-            order.setUpdatedAt(now);
-            orderRepository.save(order);
-
-            log.warn("Order {} marked as DISPENSE_FAILED. FailureCode: {}, Reason: {}. Reservation released.",
-                    order.getId(), event.getFailureCode(), event.getFailureMessage());
-
-        } else if ("UNCERTAIN".equalsIgnoreCase(result)) {
-            // Uncertain outcome (e.g. reboot during motor run)
-            order.setStatus(OrderStatus.NEEDS_RECONCILIATION);
-            order.setUpdatedAt(now);
-            orderRepository.save(order);
-
-            command.setStatus("UNCERTAIN");
-            command.setFailureCode(event.getFailureCode());
-            command.setFailureMessage(event.getFailureMessage());
-            command.setFinishedAt(now);
-            dispenseCommandRepository.save(command);
-
-            // Stock and reservation are PRESERVED as-is for safe manual reconciliation.
-            // Never automatically retry or deduct stock when outcome is uncertain!
-            log.warn("Order {} marked as NEEDS_RECONCILIATION. Stock and reservation preserved for manual audit.",
-                    order.getId());
+                log.warn("Order {} marked as NEEDS_RECONCILIATION. Stock and reservation preserved for manual audit.",
+                        order.getId());
+            }
+            default -> log.warn("Unknown dispense result '{}' for command {}", event.getResult(), command.getCommandId());
         }
     }
 
     private void deductStockAndReleaseReservation(Order order) {
-        if (order.getProduct() == null) return;
-        UUID productId = order.getProduct().getId();
-        Product product = productRepository.findByIdForUpdate(productId)
-                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-        if (product != null) {
-            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-            
-            // 1. Release reservation if held
-            if (order.isReservationHeld()) {
-                if (product.getReservedQuantity() >= qty) {
-                    product.setReservedQuantity(product.getReservedQuantity() - qty);
-                } else {
-                    log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                            product.getId(), product.getReservedQuantity(), qty);
-                    product.setReservedQuantity(0);
-                }
-                order.setReservationHeld(false);
-            }
-
-            // 2. Deduct physical stock
-            if (product.getStockQuantity() >= qty) {
-                product.setStockQuantity(product.getStockQuantity() - qty);
-            } else {
-                log.error("INVENTORY INCONSISTENCY: Product {} has stockQuantity={} less than order quantity {}",
-                        product.getId(), product.getStockQuantity(), qty);
-                product.setStockQuantity(0);
-            }
-
-            productRepository.save(product);
-            log.info("Product {} ({}) updated: stockQuantity={}, reservedQuantity={}",
-                    product.getId(), product.getName(), product.getStockQuantity(), product.getReservedQuantity());
-        }
+        inventoryReservationService.deductStockAndReleaseReservation(order);
     }
 
     private void releaseReservationWithoutStockDeduction(Order order) {
-        if (order.getProduct() == null) return;
-        UUID productId = order.getProduct().getId();
-        Product product = productRepository.findByIdForUpdate(productId)
-                .orElseGet(() -> productRepository.findById(productId).orElse(null));
-        if (product != null) {
-            int qty = order.getQuantity() != null ? order.getQuantity() : 1;
-            if (order.isReservationHeld()) {
-                if (product.getReservedQuantity() >= qty) {
-                    product.setReservedQuantity(product.getReservedQuantity() - qty);
-                } else {
-                    log.error("INVENTORY INCONSISTENCY: Product {} has reservedQuantity={} less than order quantity {}",
-                            product.getId(), product.getReservedQuantity(), qty);
-                    product.setReservedQuantity(0);
-                }
-                order.setReservationHeld(false);
-                productRepository.save(product);
-                log.info("Released reservation for order {} without stock deduction (newReserved: {}, stockQuantity: {})",
-                        order.getId(), product.getReservedQuantity(), product.getStockQuantity());
-            } else {
-                log.info("Order {} does not hold an active reservation; skipping release", order.getId());
-            }
+        boolean released = inventoryReservationService.releaseReservation(order, false, true);
+        if (released) {
+            log.info("Released reservation for order {} without stock deduction", order.getId());
+        } else if (!order.isReservationHeld()) {
+            log.info("Order {} does not hold an active reservation; skipping release", order.getId());
         }
     }
 
@@ -469,11 +413,53 @@ public class DispenseServiceImpl implements DispenseService {
     @Override
     @Transactional(readOnly = true)
     public DispenseCommandResponseDto getDispenseCommandByOrderId(UUID orderId) {
-        List<DispenseCommand> commands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
-        if (commands.isEmpty()) {
-            throw new ResourceNotFoundException(ErrorCode.DISPENSE_COMMAND_NOT_FOUND, "Không tìm thấy lệnh xuất hàng cho đơn này.");
+        DispenseCommand cmd = dispenseCommandRepository.findFirstByOrderIdOrderByCreatedAtDesc(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        ErrorCode.DISPENSE_COMMAND_NOT_FOUND, "Không tìm thấy lệnh xuất hàng cho đơn này."));
+        return toCommandResponseDto(orderId, cmd);
+    }
+
+    @Override
+    @Scheduled(fixedDelayString = "${app.dispense.timeout-check-interval-ms:5000}")
+    @Transactional
+    public int checkAndHandleTimeouts() {
+        Instant cutoff = Instant.now().minusSeconds(commandTimeoutSeconds);
+        List<DispenseCommand> timedOutCommands = dispenseCommandRepository.findTimedOutCommands(
+                DispenseCommandStatus.ACTIVE_STATUS_NAMES, cutoff);
+
+        if (timedOutCommands.isEmpty()) {
+            return 0;
         }
-        DispenseCommand cmd = commands.get(0);
+
+        int count = 0;
+        Instant now = Instant.now();
+        for (DispenseCommand cmd : timedOutCommands) {
+            log.warn("DispenseCommand {} timed out after {} seconds. Transitioning to TIMEOUT / NEEDS_RECONCILIATION",
+                    cmd.getCommandId(), commandTimeoutSeconds);
+
+            cmd.setStatus(DispenseCommandStatus.TIMEOUT.name());
+            cmd.setFailureCode(DispenseCommandStatus.TIMEOUT.name());
+            cmd.setFailureMessage("No response from device within timeout limit of " + commandTimeoutSeconds + "s.");
+            cmd.setFinishedAt(now);
+            dispenseCommandRepository.save(cmd);
+
+            Order order = cmd.getOrder();
+            if (order != null && order.getStatus() == OrderStatus.DISPENSING) {
+                // Rule: Timeout is NOT proof of failure. Transition to NEEDS_RECONCILIATION.
+                order.setStatus(OrderStatus.NEEDS_RECONCILIATION);
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
+            }
+            count++;
+        }
+
+        if (count > 0) {
+            log.info("Handled {} timed-out dispense commands", count);
+        }
+        return count;
+    }
+
+    private DispenseCommandResponseDto toCommandResponseDto(UUID orderId, DispenseCommand cmd) {
         DispenseCommandResponseDto dto = new DispenseCommandResponseDto();
         dto.setCommandId(cmd.getCommandId());
         dto.setOrderId(orderId);
@@ -488,46 +474,5 @@ public class DispenseServiceImpl implements DispenseService {
         dto.setFinishedAt(cmd.getFinishedAt());
         dto.setCreatedAt(cmd.getCreatedAt());
         return dto;
-    }
-
-    @Override
-    @Scheduled(fixedDelayString = "${app.dispense.timeout-check-interval-ms:5000}")
-    @Transactional
-    public int checkAndHandleTimeouts() {
-        Instant cutoff = Instant.now().minusSeconds(commandTimeoutSeconds);
-        List<DispenseCommand> timedOutCommands = dispenseCommandRepository.findTimedOutCommands(
-                List.of("PENDING", "PUBLISHED", "ACKNOWLEDGED"), cutoff);
-
-        if (timedOutCommands.isEmpty()) {
-            return 0;
-        }
-
-        int count = 0;
-        Instant now = Instant.now();
-        for (DispenseCommand cmd : timedOutCommands) {
-            log.warn("DispenseCommand {} timed out after {} seconds. Transitioning to TIMEOUT / NEEDS_RECONCILIATION",
-                    cmd.getCommandId(), commandTimeoutSeconds);
-
-            cmd.setStatus("TIMEOUT");
-            cmd.setFailureCode("TIMEOUT");
-            cmd.setFailureMessage("No response from device within timeout limit of " + commandTimeoutSeconds + "s.");
-            cmd.setFinishedAt(now);
-            dispenseCommandRepository.save(cmd);
-
-            Order order = cmd.getOrder();
-            if (order != null && order.getStatus() == OrderStatus.DISPENSING) {
-                // Rule: Timeout is NOT proof of failure. Transition to NEEDS_RECONCILIATION.
-                order.setStatus(OrderStatus.NEEDS_RECONCILIATION);
-                order.setUpdatedAt(now);
-                orderRepository.save(order);
-                // Preserve stock and reservation for manual audit!
-            }
-            count++;
-        }
-
-        if (count > 0) {
-            log.info("Handled {} timed-out dispense commands", count);
-        }
-        return count;
     }
 }
