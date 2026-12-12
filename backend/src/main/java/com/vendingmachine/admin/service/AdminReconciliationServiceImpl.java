@@ -117,129 +117,23 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
     @Override
     @Transactional(readOnly = true)
     public ReconciliationOrderDetailDto getOrderDetailForReconciliation(UUID orderId) {
-        if (orderId == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Mã đơn hàng không được để trống.", HttpStatus.BAD_REQUEST);
-        }
+        validateOrderId(orderId);
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn hàng."));
 
         ReconciliationOrderDetailDto dto = new ReconciliationOrderDetailDto();
-        dto.setOrderId(order.getId());
-        dto.setPublicOrderCode(order.getPublicOrderCode());
-        dto.setStatus(order.getStatus());
-        dto.setTotalAmountVnd(order.getTotalAmountVnd());
-        dto.setQuantity(order.getQuantity());
-        dto.setTransferReference(order.getTransferReference());
-        dto.setPaymentExpiresAt(order.getPaymentExpiresAt());
-        dto.setPaidAt(order.getPaidAt());
-        dto.setDispensingStartedAt(order.getDispensingStartedAt());
-        dto.setCompletedAt(order.getCompletedAt());
-        dto.setCreatedAt(order.getCreatedAt());
-        dto.setUpdatedAt(order.getUpdatedAt());
-        dto.setIsReservationHeld(order.isReservationHeld());
-
-        // Machine info
-        if (order.getMachine() != null) {
-            dto.setMachineId(order.getMachine().getId());
-            dto.setMachineCode(order.getMachine().getMachineCode());
-            dto.setMachineName(order.getMachine().getName());
-        }
-
-        // Product info
-        Product product = order.getProduct();
-        if (product != null) {
-            dto.setProductId(product.getId());
-            dto.setProductName(product.getName());
-            dto.setSlotNumber(product.getSlotNumber());
-            dto.setCurrentStockQuantity(product.getStockQuantity());
-            dto.setCurrentReservedQuantity(product.getReservedQuantity());
-            dto.setUnitPriceVnd(product.getPriceVnd());
-        }
-
-        // 1. Payment transactions
-        List<ReconciliationOrderDetailDto.ReconciliationPaymentTxDto> txDtos = paymentTransactionRepository.findByOrderId(orderId)
-                .stream()
-                .map(tx -> new ReconciliationOrderDetailDto.ReconciliationPaymentTxDto(
-                        tx.getId(),
-                        tx.getProviderTransactionId(),
-                        tx.getAmountVnd(),
-                        tx.getTransferReference(),
-                        tx.getVerificationStatus() != null ? tx.getVerificationStatus().name() : null,
-                        tx.getTransactionStatus(),
-                        tx.getReceivedAt(),
-                        tx.getCreatedAt()
-                ))
-                .toList();
-        dto.setPaymentTransactions(txDtos);
-
-        // 2. Dispense commands and batch-loaded device events (avoids N+1 per command)
-        List<DispenseCommand> commands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
-        List<UUID> commandIds = commands.stream()
-                .map(DispenseCommand::getCommandId)
-                .toList();
-        Map<UUID, List<DeviceEvent>> eventsByCommandId = commandIds.isEmpty()
-                ? Collections.emptyMap()
-                : deviceEventRepository.findByCommandIdInOrderByCreatedAtAsc(commandIds)
-                        .stream()
-                        .collect(Collectors.groupingBy(DeviceEvent::getCommandId));
-
-        List<ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto> cmdDtos = new ArrayList<>(commands.size());
-        List<ReconciliationOrderDetailDto.ReconciliationDeviceEventDto> eventDtos = new ArrayList<>();
-
-        for (DispenseCommand cmd : commands) {
-            cmdDtos.add(new ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto(
-                    cmd.getCommandId(),
-                    cmd.getSlotNumber(),
-                    cmd.getStatus(),
-                    cmd.getAttemptCount(),
-                    cmd.getFailureCode(),
-                    cmd.getFailureMessage(),
-                    cmd.getPublishedAt(),
-                    cmd.getAcknowledgedAt(),
-                    cmd.getFinishedAt(),
-                    cmd.getCreatedAt()
-            ));
-
-            for (DeviceEvent evt : eventsByCommandId.getOrDefault(cmd.getCommandId(), Collections.emptyList())) {
-                eventDtos.add(new ReconciliationOrderDetailDto.ReconciliationDeviceEventDto(
-                        evt.getEventId(),
-                        evt.getCommandId(),
-                        evt.getEventType(),
-                        evt.getSlotNumber(),
-                        evt.getCreatedAt()
-                ));
-            }
-        }
-        dto.setDispenseCommands(cmdDtos);
-        dto.setDeviceEvents(eventDtos);
-
-        // 3. Reconciliation audit logs
-        List<ReconciliationOrderDetailDto.ReconciliationAuditRecordDto> auditDtos = reconciliationAuditLogRepository
-                .findByOrderIdOrderByCreatedAtDesc(orderId)
-                .stream()
-                .map(audit -> new ReconciliationOrderDetailDto.ReconciliationAuditRecordDto(
-                        audit.getId(),
-                        audit.getAdminUser() != null ? audit.getAdminUser().getUsername() : "SYSTEM",
-                        audit.getAction(),
-                        audit.getPreviousStatus(),
-                        audit.getNewStatus(),
-                        audit.getReason(),
-                        audit.getConfirmationReference(),
-                        audit.getCreatedAt()
-                ))
-                .toList();
-        dto.setAuditLogs(auditDtos);
-
+        populateOrderHeader(dto, order);
+        dto.setPaymentTransactions(loadPaymentTransactions(orderId));
+        populateDispenseHistory(dto, orderId);
+        dto.setAuditLogs(loadAuditLogs(orderId));
         return dto;
     }
 
     @Override
     @Transactional
     public ReconciliationDecisionResponseDto recordDecision(UUID orderId, ReconciliationDecisionRequestDto request, AdminUser actor) {
-        if (orderId == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Mã đơn hàng không được để trống.", HttpStatus.BAD_REQUEST);
-        }
+        validateOrderId(orderId);
         if (request == null || request.getDecision() == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Quyết định đối soát là bắt buộc.", HttpStatus.BAD_REQUEST);
         }
@@ -322,16 +216,7 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         }
 
         // Persist audit trail within same atomic transaction
-        ReconciliationAuditLog auditLog = new ReconciliationAuditLog();
-        auditLog.setOrder(order);
-        auditLog.setAdminUser(actor);
-        auditLog.setAction(request.getDecision().name());
-        auditLog.setPreviousStatus(previousStatus);
-        auditLog.setNewStatus(order.getStatus());
-        auditLog.setReason(request.getReason().trim());
-        auditLog.setConfirmationReference(request.getConfirmationReference() != null ? request.getConfirmationReference().trim() : null);
-        auditLog.setCreatedAt(now);
-        auditLog = reconciliationAuditLogRepository.save(auditLog);
+        ReconciliationAuditLog auditLog = saveAuditLog(order, actor, request, previousStatus, now);
 
         log.info("RECONCILIATION_DECISION_RECORDED: orderId={}, decision={}, admin={}, prevStatus={}, newStatus={}, ref={}",
                 orderId, request.getDecision(), actor != null ? actor.getUsername() : "UNKNOWN",
@@ -378,5 +263,132 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         dto.setIsReservationHeld(order.isReservationHeld());
 
         return dto;
+    }
+
+    private void validateOrderId(UUID orderId) {
+        if (orderId == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Mã đơn hàng không được để trống.", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private void populateOrderHeader(ReconciliationOrderDetailDto dto, Order order) {
+        dto.setOrderId(order.getId());
+        dto.setPublicOrderCode(order.getPublicOrderCode());
+        dto.setStatus(order.getStatus());
+        dto.setTotalAmountVnd(order.getTotalAmountVnd());
+        dto.setQuantity(order.getQuantity());
+        dto.setTransferReference(order.getTransferReference());
+        dto.setPaymentExpiresAt(order.getPaymentExpiresAt());
+        dto.setPaidAt(order.getPaidAt());
+        dto.setDispensingStartedAt(order.getDispensingStartedAt());
+        dto.setCompletedAt(order.getCompletedAt());
+        dto.setCreatedAt(order.getCreatedAt());
+        dto.setUpdatedAt(order.getUpdatedAt());
+        dto.setIsReservationHeld(order.isReservationHeld());
+
+        if (order.getMachine() != null) {
+            dto.setMachineId(order.getMachine().getId());
+            dto.setMachineCode(order.getMachine().getMachineCode());
+            dto.setMachineName(order.getMachine().getName());
+        }
+
+        Product product = order.getProduct();
+        if (product != null) {
+            dto.setProductId(product.getId());
+            dto.setProductName(product.getName());
+            dto.setSlotNumber(product.getSlotNumber());
+            dto.setCurrentStockQuantity(product.getStockQuantity());
+            dto.setCurrentReservedQuantity(product.getReservedQuantity());
+            dto.setUnitPriceVnd(product.getPriceVnd());
+        }
+    }
+
+    private List<ReconciliationOrderDetailDto.ReconciliationPaymentTxDto> loadPaymentTransactions(UUID orderId) {
+        return paymentTransactionRepository.findByOrderId(orderId)
+                .stream()
+                .map(tx -> new ReconciliationOrderDetailDto.ReconciliationPaymentTxDto(
+                        tx.getId(),
+                        tx.getProviderTransactionId(),
+                        tx.getAmountVnd(),
+                        tx.getTransferReference(),
+                        tx.getVerificationStatus() != null ? tx.getVerificationStatus().name() : null,
+                        tx.getTransactionStatus(),
+                        tx.getReceivedAt(),
+                        tx.getCreatedAt()
+                ))
+                .toList();
+    }
+
+    private void populateDispenseHistory(ReconciliationOrderDetailDto dto, UUID orderId) {
+        List<DispenseCommand> commands = dispenseCommandRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
+        List<UUID> commandIds = commands.stream()
+                .map(DispenseCommand::getCommandId)
+                .toList();
+        Map<UUID, List<DeviceEvent>> eventsByCommandId = commandIds.isEmpty()
+                ? Collections.emptyMap()
+                : deviceEventRepository.findByCommandIdInOrderByCreatedAtAsc(commandIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(DeviceEvent::getCommandId));
+
+        List<ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto> cmdDtos = new ArrayList<>(commands.size());
+        List<ReconciliationOrderDetailDto.ReconciliationDeviceEventDto> eventDtos = new ArrayList<>();
+
+        for (DispenseCommand cmd : commands) {
+            cmdDtos.add(new ReconciliationOrderDetailDto.ReconciliationDispenseCmdDto(
+                    cmd.getCommandId(),
+                    cmd.getSlotNumber(),
+                    cmd.getStatus(),
+                    cmd.getAttemptCount(),
+                    cmd.getFailureCode(),
+                    cmd.getFailureMessage(),
+                    cmd.getPublishedAt(),
+                    cmd.getAcknowledgedAt(),
+                    cmd.getFinishedAt(),
+                    cmd.getCreatedAt()
+            ));
+
+            for (DeviceEvent evt : eventsByCommandId.getOrDefault(cmd.getCommandId(), Collections.emptyList())) {
+                eventDtos.add(new ReconciliationOrderDetailDto.ReconciliationDeviceEventDto(
+                        evt.getEventId(),
+                        evt.getCommandId(),
+                        evt.getEventType(),
+                        evt.getSlotNumber(),
+                        evt.getCreatedAt()
+                ));
+            }
+        }
+        dto.setDispenseCommands(cmdDtos);
+        dto.setDeviceEvents(eventDtos);
+    }
+
+    private List<ReconciliationOrderDetailDto.ReconciliationAuditRecordDto> loadAuditLogs(UUID orderId) {
+        return reconciliationAuditLogRepository.findByOrderIdOrderByCreatedAtDesc(orderId)
+                .stream()
+                .map(audit -> new ReconciliationOrderDetailDto.ReconciliationAuditRecordDto(
+                        audit.getId(),
+                        audit.getAdminUser() != null ? audit.getAdminUser().getUsername() : "SYSTEM",
+                        audit.getAction(),
+                        audit.getPreviousStatus(),
+                        audit.getNewStatus(),
+                        audit.getReason(),
+                        audit.getConfirmationReference(),
+                        audit.getCreatedAt()
+                ))
+                .toList();
+    }
+
+    private ReconciliationAuditLog saveAuditLog(Order order, AdminUser actor, ReconciliationDecisionRequestDto request,
+                                                OrderStatus previousStatus, Instant now) {
+        ReconciliationAuditLog auditLog = new ReconciliationAuditLog();
+        auditLog.setOrder(order);
+        auditLog.setAdminUser(actor);
+        auditLog.setAction(request.getDecision().name());
+        auditLog.setPreviousStatus(previousStatus);
+        auditLog.setNewStatus(order.getStatus());
+        auditLog.setReason(request.getReason().trim());
+        auditLog.setConfirmationReference(
+                request.getConfirmationReference() != null ? request.getConfirmationReference().trim() : null);
+        auditLog.setCreatedAt(now);
+        return reconciliationAuditLogRepository.save(auditLog);
     }
 }

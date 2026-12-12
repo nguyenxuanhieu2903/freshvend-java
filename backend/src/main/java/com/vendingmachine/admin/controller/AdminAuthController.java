@@ -3,6 +3,7 @@ package com.vendingmachine.admin.controller;
 import com.vendingmachine.admin.dto.AdminLoginRequestDto;
 import com.vendingmachine.admin.dto.AdminLoginResponseDto;
 import com.vendingmachine.admin.service.AdminAuthService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,8 +29,12 @@ public class AdminAuthController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<AdminLoginResponseDto> login(@Valid @RequestBody AdminLoginRequestDto request, HttpServletResponse response) {
-        AdminLoginResponseDto dto = adminAuthService.login(request);
+    public ResponseEntity<AdminLoginResponseDto> login(
+            @Valid @RequestBody AdminLoginRequestDto request,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response) {
+        String clientIp = resolveClientIp(httpRequest);
+        AdminLoginResponseDto dto = adminAuthService.login(request, clientIp);
 
         ResponseCookie cookie = ResponseCookie.from("admin_access_token", dto.getToken())
                 .httpOnly(true)
@@ -55,5 +60,17 @@ public class AdminAuthController {
 
         response.addHeader(HttpHeaders.SET_COOKIE, expiredCookie.toString());
         return ResponseEntity.ok(java.util.Map.of("message", "Đăng xuất thành công."));
+    }
+
+    private String resolveClientIp(HttpServletRequest request) {
+        if (request == null) {
+            return "unknown";
+        }
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            int commaIdx = forwarded.indexOf(',');
+            return (commaIdx > 0 ? forwarded.substring(0, commaIdx) : forwarded).trim();
+        }
+        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }
 }
