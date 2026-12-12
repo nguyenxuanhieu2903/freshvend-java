@@ -11,4 +11,8 @@ import java.util.UUID;
 public interface ReconciliationAuditLogRepository extends JpaRepository<ReconciliationAuditLog, UUID> {
 
     List<ReconciliationAuditLog> findByOrderIdOrderByCreatedAtDesc(UUID orderId);
+
+    List<ReconciliationAuditLog> findAllByOrderByCreatedAtDesc();
+
+    List<ReconciliationAuditLog> findByActionOrderByCreatedAtDesc(String action);
 }
