@@ -260,6 +260,15 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
                     HttpStatus.CONFLICT);
         }
 
+        // Rule: An order still awaiting payment has no money to refund and nothing to hand over.
+        // Only investigation notes are allowed until the order leaves PENDING_PAYMENT.
+        if (previousStatus == OrderStatus.PENDING_PAYMENT
+                && request.getDecision() != ReconciliationDecisionRequestDto.ReconciliationDecision.INVESTIGATION_NOTE) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_PAID,
+                    "Đơn hàng chưa được thanh toán, chỉ có thể ghi chú tra soát (INVESTIGATION_NOTE).",
+                    HttpStatus.CONFLICT);
+        }
+
         Instant now = Instant.now();
         boolean reservationReleased = false;
         String message;
