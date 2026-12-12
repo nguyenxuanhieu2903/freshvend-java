@@ -42,33 +42,16 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private final ObjectMapper objectMapper;
     private final MqttPayloadValidator payloadValidator = new MqttPayloadValidator();
     private final MqttMetricsTracker metricsTracker = new MqttMetricsTracker();
+    private final MqttMachinePresenceRegistry presenceRegistry = new MqttMachinePresenceRegistry();
     private final MqttInboundMessageRouter inboundRouter;
 
     private volatile IMqttClient mqttClient;
     private volatile DeviceEventListener eventListener;
 
-    private final Map<String, MachinePresenceState> presenceByMachine = new ConcurrentHashMap<>();
-
     private final AtomicBoolean isConnecting = new AtomicBoolean(false);
     private final AtomicLong reconnectAttempts = new AtomicLong(0);
     private volatile Instant lastConnectedAt;
     private ScheduledExecutorService reconnectScheduler;
-
-    private record MachinePresenceState(Instant lastHeartbeatAt, HeartbeatMessage lastHeartbeatMessage, Instant lastActivityAt) {
-        MachinePresenceState withActivity(Instant activityAt) {
-            return new MachinePresenceState(lastHeartbeatAt, lastHeartbeatMessage, activityAt);
-        }
-
-        Instant latestSignal() {
-            if (lastHeartbeatAt == null) {
-                return lastActivityAt;
-            }
-            if (lastActivityAt == null) {
-                return lastHeartbeatAt;
-            }
-            return lastActivityAt.isAfter(lastHeartbeatAt) ? lastActivityAt : lastHeartbeatAt;
-        }
-    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public MqttDeviceAdapter(MqttProperties properties, ObjectMapper objectMapper) {
@@ -251,24 +234,11 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
 
         // 2. Strict Heartbeat / Recent Activity Verification
         if (properties.isRequireHeartbeatForOnline()) {
-            MachinePresenceState state = presenceByMachine.get(targetMachineId);
-            Instant cutoff = Instant.now().minusSeconds(properties.getEffectiveHeartbeatTimeoutSeconds());
-
-            if (state == null) {
-                log.debug("[MQTT ADAPTER] Device {} considered OFFLINE: No heartbeat or activity ever received", targetMachineId);
-                return false;
-            }
-
-            Instant latestSignal = state.latestSignal();
-            if (latestSignal == null) {
-                log.debug("[MQTT ADAPTER] Device {} considered OFFLINE: No valid signal timestamp", targetMachineId);
-                return false;
-            }
-
-            boolean fresh = cutoff.isBefore(latestSignal);
+            boolean fresh = presenceRegistry.isOnline(
+                    targetMachineId, properties.getEffectiveHeartbeatTimeoutSeconds(), Instant.now());
             if (!fresh) {
-                log.warn("[MQTT ADAPTER] Device {} considered OFFLINE: Last signal was at {} (older than {}s timeout)",
-                        targetMachineId, latestSignal, properties.getEffectiveHeartbeatTimeoutSeconds());
+                log.warn("[MQTT ADAPTER] Device {} considered OFFLINE (timeout={}s)",
+                        targetMachineId, properties.getEffectiveHeartbeatTimeoutSeconds());
             }
             return fresh;
         }
@@ -392,12 +362,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     // ─────────────────────────────────────────────────────────────────────────────
 
     private void recordActivity(String machineId) {
-        if (machineId == null || machineId.isBlank()) {
-            return;
-        }
-        Instant now = Instant.now();
-        presenceByMachine.compute(machineId, (key, existing) ->
-                existing == null ? new MachinePresenceState(null, null, now) : existing.withActivity(now));
+        presenceRegistry.recordActivity(machineId, Instant.now());
     }
 
     public void recordHeartbeat(HeartbeatMessage heartbeat) {
@@ -406,8 +371,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         }
         metricsTracker.recordHeartbeatReceived();
         String machineId = heartbeat.getMachineId();
-        Instant now = Instant.now();
-        presenceByMachine.put(machineId, new MachinePresenceState(now, heartbeat, now));
+        presenceRegistry.recordHeartbeat(heartbeat, Instant.now());
 
         log.info("[MQTT HEARTBEAT] Machine '{}' online: FW={}, uptime={}s, RSSI={}dBm, reconnects={}",
                 machineId, heartbeat.getFirmwareVersion(), heartbeat.getUptimeSeconds(),
@@ -443,13 +407,15 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     }
 
     public HeartbeatMessage getLastHeartbeatMessage(String machineId) {
-        MachinePresenceState state = presenceByMachine.get(machineId);
-        return state != null ? state.lastHeartbeatMessage() : null;
+        return presenceRegistry.getLastHeartbeatMessage(machineId);
     }
 
     public Instant getLastHeartbeatTime(String machineId) {
-        MachinePresenceState state = presenceByMachine.get(machineId);
-        return state != null ? state.lastHeartbeatAt() : null;
+        return presenceRegistry.getLastHeartbeatTime(machineId);
+    }
+
+    public MqttMachinePresenceRegistry.PresenceSnapshot getPresenceSnapshot(String machineId) {
+        return presenceRegistry.getSnapshot(machineId);
     }
 
     public Instant getLastConnectedAt() {
