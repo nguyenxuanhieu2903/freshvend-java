@@ -41,6 +41,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private final MqttProperties properties;
     private final ObjectMapper objectMapper;
     private final MqttPayloadValidator payloadValidator = new MqttPayloadValidator();
+    private final MqttMetricsTracker metricsTracker = new MqttMetricsTracker();
 
     private volatile IMqttClient mqttClient;
     private volatile DeviceEventListener eventListener;
@@ -55,6 +56,16 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private record MachinePresenceState(Instant lastHeartbeatAt, HeartbeatMessage lastHeartbeatMessage, Instant lastActivityAt) {
         MachinePresenceState withActivity(Instant activityAt) {
             return new MachinePresenceState(lastHeartbeatAt, lastHeartbeatMessage, activityAt);
+        }
+
+        Instant latestSignal() {
+            if (lastHeartbeatAt == null) {
+                return lastActivityAt;
+            }
+            if (lastActivityAt == null) {
+                return lastHeartbeatAt;
+            }
+            return lastActivityAt.isAfter(lastHeartbeatAt) ? lastActivityAt : lastHeartbeatAt;
         }
     }
 
@@ -224,24 +235,26 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             return false;
         }
 
-        // 2. Strict Heartbeat Verification
+        // 2. Strict Heartbeat / Recent Activity Verification
         if (properties.isRequireHeartbeatForOnline()) {
             MachinePresenceState state = presenceByMachine.get(targetMachineId);
-            Instant cutoff = Instant.now().minusSeconds(properties.getHeartbeatTimeoutSeconds());
+            Instant cutoff = Instant.now().minusSeconds(properties.getEffectiveHeartbeatTimeoutSeconds());
 
-            if (state == null || state.lastHeartbeatAt() == null) {
-                Instant lastActivity = state != null ? state.lastActivityAt() : null;
-                if (lastActivity != null && cutoff.isBefore(lastActivity)) {
-                    return true;
-                }
-                log.debug("[MQTT ADAPTER] Device {} considered OFFLINE: No heartbeat ever received", targetMachineId);
+            if (state == null) {
+                log.debug("[MQTT ADAPTER] Device {} considered OFFLINE: No heartbeat or activity ever received", targetMachineId);
                 return false;
             }
 
-            boolean fresh = cutoff.isBefore(state.lastHeartbeatAt());
+            Instant latestSignal = state.latestSignal();
+            if (latestSignal == null) {
+                log.debug("[MQTT ADAPTER] Device {} considered OFFLINE: No valid signal timestamp", targetMachineId);
+                return false;
+            }
+
+            boolean fresh = cutoff.isBefore(latestSignal);
             if (!fresh) {
-                log.warn("[MQTT ADAPTER] Device {} considered OFFLINE: Last heartbeat was at {} (older than {}s timeout)",
-                        targetMachineId, state.lastHeartbeatAt(), properties.getHeartbeatTimeoutSeconds());
+                log.warn("[MQTT ADAPTER] Device {} considered OFFLINE: Last signal was at {} (older than {}s timeout)",
+                        targetMachineId, latestSignal, properties.getEffectiveHeartbeatTimeoutSeconds());
             }
             return fresh;
         }
@@ -271,7 +284,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             log.info("[MQTT ADAPTER] Publishing dispense command {} to topic '{}' (QoS 1, Slot {})",
                     command.getCommandId(), topic, command.getSlotNumber());
             publishJsonQos1(topic, command);
+            metricsTracker.recordCommandPublished();
         } catch (Exception e) {
+            metricsTracker.recordPublishFailure();
             log.error("[MQTT ADAPTER] Failed to publish dispense command {} to topic {}: {}",
                     command.getCommandId(), topic, e.getMessage(), e);
             throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR,
@@ -299,7 +314,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             log.info("[MQTT ADAPTER] Publishing event ACK {} for eventId {} to topic '{}'",
                     ack.getAckId(), ack.getEventId(), topic);
             publishJsonQos1(topic, ack);
+            metricsTracker.recordEventAckPublished();
         } catch (Exception e) {
+            metricsTracker.recordPublishFailure();
             log.error("[MQTT ADAPTER] Failed to publish event ACK {} to topic {}: {}",
                     ack.getAckId(), topic, e.getMessage(), e);
         }
@@ -374,6 +391,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private void handleDeviceEventPayload(String payload) {
         try {
             DeviceEventMessage event = objectMapper.readValue(payload, DeviceEventMessage.class);
+            metricsTracker.recordEventReceived();
             if (event.getMachineId() != null) {
                 Instant now = Instant.now();
                 presenceByMachine.compute(event.getMachineId(), (key, existing) ->
@@ -389,6 +407,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
                 log.warn("[MQTT ADAPTER] No DeviceEventListener registered! Dropping device event {}", event.getEventId());
             }
         } catch (Exception e) {
+            metricsTracker.recordMalformedPayload();
             log.error("[MQTT ADAPTER] Failed to deserialize DeviceEventMessage: {}", e.getMessage(), e);
         }
     }
@@ -398,6 +417,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             HeartbeatMessage heartbeat = objectMapper.readValue(payload, HeartbeatMessage.class);
             recordHeartbeat(heartbeat);
         } catch (Exception e) {
+            metricsTracker.recordMalformedPayload();
             log.error("[MQTT ADAPTER] Failed to deserialize HeartbeatMessage: {}", e.getMessage(), e);
         }
     }
@@ -406,6 +426,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         if (heartbeat == null || heartbeat.getMachineId() == null) {
             return;
         }
+        metricsTracker.recordHeartbeatReceived();
         String machineId = heartbeat.getMachineId();
         Instant now = Instant.now();
         presenceByMachine.put(machineId, new MachinePresenceState(now, heartbeat, now));
@@ -463,5 +484,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
 
     public MqttProperties getProperties() {
         return properties;
+    }
+
+    public MqttMetricsTracker.Snapshot getMetricsSnapshot() {
+        return metricsTracker.snapshot();
     }
 }
