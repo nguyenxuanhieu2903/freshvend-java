@@ -15,6 +15,15 @@ public interface AdminReconciliationService {
 
     Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, String orderCode, Pageable pageable);
 
+    /**
+     * Lists orders for the reconciliation dashboard.
+     *
+     * @param status       status to filter by; ignored when {@code allStatuses} is true.
+     *                     When null and {@code allStatuses} is false, defaults to NEEDS_RECONCILIATION.
+     * @param allStatuses  when true, orders of every status are returned (dashboard "ALL" filter)
+     */
+    Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, boolean allStatuses, String orderCode, Pageable pageable);
+
     ReconciliationOrderDetailDto getOrderDetailForReconciliation(UUID orderId);
 
     ReconciliationDecisionResponseDto recordDecision(UUID orderId, ReconciliationDecisionRequestDto request, AdminUser actor);

@@ -66,13 +66,25 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
     @Override
     @Transactional(readOnly = true)
     public Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, String orderCode, Pageable pageable) {
-        OrderStatus targetStatus = status != null ? status : OrderStatus.NEEDS_RECONCILIATION;
+        return getOrdersForReconciliation(status, false, orderCode, pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, boolean allStatuses, String orderCode, Pageable pageable) {
+        boolean hasOrderCode = orderCode != null && !orderCode.isBlank();
+        String trimmedCode = hasOrderCode ? orderCode.trim() : null;
 
         Page<Order> orders;
-        if (orderCode != null && !orderCode.isBlank()) {
-            orders = orderRepository.findByStatusAndPublicOrderCodeContainingIgnoreCase(targetStatus, orderCode.trim(), pageable);
+        if (allStatuses) {
+            orders = hasOrderCode
+                    ? orderRepository.findByPublicOrderCodeContainingIgnoreCase(trimmedCode, pageable)
+                    : orderRepository.findAll(pageable);
         } else {
-            orders = orderRepository.findByStatus(targetStatus, pageable);
+            OrderStatus targetStatus = status != null ? status : OrderStatus.NEEDS_RECONCILIATION;
+            orders = hasOrderCode
+                    ? orderRepository.findByStatusAndPublicOrderCodeContainingIgnoreCase(targetStatus, trimmedCode, pageable)
+                    : orderRepository.findByStatus(targetStatus, pageable);
         }
 
         if (orders.isEmpty()) {
@@ -139,6 +151,15 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
         if (previousStatus == OrderStatus.COMPLETED || previousStatus == OrderStatus.CANCELLED) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "Không thể đối soát đơn hàng đã ở trạng thái kết thúc: " + previousStatus,
+                    HttpStatus.CONFLICT);
+        }
+
+        // Rule: An order still awaiting payment has no money to refund and nothing to hand over.
+        // Only investigation notes are allowed until the order leaves PENDING_PAYMENT.
+        if (previousStatus == OrderStatus.PENDING_PAYMENT
+                && request.getDecision() != ReconciliationDecisionRequestDto.ReconciliationDecision.INVESTIGATION_NOTE) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_PAID,
+                    "Đơn hàng chưa được thanh toán, chỉ có thể ghi chú tra soát (INVESTIGATION_NOTE).",
                     HttpStatus.CONFLICT);
         }
 
