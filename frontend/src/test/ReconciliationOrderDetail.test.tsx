@@ -174,4 +174,36 @@ describe('ReconciliationOrderDetailPage Component', () => {
 
     expect(onBackMock).toHaveBeenCalledTimes(1);
   });
+
+  it('renders hardware deviceEvents timeline when events are present', async () => {
+    const detailWithEvents: ReconciliationOrderDetail = {
+      ...baseDetail,
+      deviceEvents: [
+        {
+          eventId: 'evt-1',
+          commandId: 'cmd-1',
+          eventType: 'COMMAND_ACCEPTED',
+          slotNumber: 3,
+          createdAt: '2026-10-22T04:05:07Z',
+        },
+        {
+          eventId: 'evt-2',
+          commandId: 'cmd-1',
+          eventType: 'DISPENSE_FAILED',
+          slotNumber: 3,
+          createdAt: '2026-10-22T04:05:25Z',
+        },
+      ],
+    };
+
+    vi.mocked(adminApi.fetchReconciliationOrderDetail).mockResolvedValue(detailWithEvents);
+
+    renderDetailPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Nhật ký sự kiện thiết bị (2)')).toBeInTheDocument();
+      expect(screen.getByText('COMMAND_ACCEPTED')).toBeInTheDocument();
+      expect(screen.getByText('DISPENSE_FAILED')).toBeInTheDocument();
+    });
+  });
 });

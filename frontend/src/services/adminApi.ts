@@ -139,6 +139,20 @@ export async function loginAdmin(data: AdminLoginRequest): Promise<AdminLoginRes
 }
 
 /**
+ * Admin Logout API — clears HttpOnly session cookie and in-memory token
+ * POST /api/v1/admin/auth/logout
+ */
+export async function logoutAdmin(): Promise<void> {
+  try {
+    await adminRequest<{ message: string }>('/api/v1/admin/auth/logout', {
+      method: 'POST',
+    });
+  } finally {
+    setInMemoryToken(null);
+  }
+}
+
+/**
  * Fetch paginated reconciliation orders list
  * GET /api/v1/admin/reconciliation/orders
  */

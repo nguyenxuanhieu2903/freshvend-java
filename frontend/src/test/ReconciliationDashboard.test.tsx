@@ -195,4 +195,31 @@ describe('ReconciliationDashboardPage Component', () => {
 
     expect(onSelectOrderMock).toHaveBeenCalledWith('order-uuid-1');
   });
+
+  it('supports DISPENSING status filter and clearing search query', async () => {
+    vi.mocked(adminApi.fetchReconciliationOrders).mockResolvedValue(mockOrdersPage);
+
+    renderDashboard();
+
+    await waitFor(() => {
+      expect(screen.getByText('VM001-20261022-0001')).toBeInTheDocument();
+    });
+
+    const filterSelect = screen.getByRole('combobox');
+    fireEvent.change(filterSelect, { target: { value: 'DISPENSING' } });
+
+    await waitFor(() => {
+      expect(adminApi.fetchReconciliationOrders).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'DISPENSING', page: 0 })
+      );
+    });
+
+    const searchInput = screen.getByPlaceholderText(/Tìm theo mã đơn/i) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'VM001' } });
+    expect(searchInput.value).toBe('VM001');
+
+    const clearBtn = screen.getByLabelText('Xóa tìm kiếm');
+    fireEvent.click(clearBtn);
+    expect(searchInput.value).toBe('');
+  });
 });

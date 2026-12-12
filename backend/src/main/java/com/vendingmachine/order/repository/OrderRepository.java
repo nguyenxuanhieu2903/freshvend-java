@@ -39,6 +39,13 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @EntityGraph(attributePaths = {"machine", "product"})
     Page<Order> findByStatusAndPublicOrderCodeContainingIgnoreCase(OrderStatus status, String orderCode, Pageable pageable);
 
+    @Override
+    @EntityGraph(attributePaths = {"machine", "product"})
+    Page<Order> findAll(Pageable pageable);
+
+    @EntityGraph(attributePaths = {"machine", "product"})
+    Page<Order> findByPublicOrderCodeContainingIgnoreCase(String orderCode, Pageable pageable);
+
     List<Order> findByStatusAndPaymentExpiresAtBefore(OrderStatus status, Instant cutoff);
 
     @Query("SELECT o.id FROM Order o WHERE o.status = :status AND o.paymentExpiresAt < :cutoff")

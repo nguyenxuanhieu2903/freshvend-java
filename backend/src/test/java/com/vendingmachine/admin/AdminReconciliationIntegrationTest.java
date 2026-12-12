@@ -539,4 +539,109 @@ public class AdminReconciliationIntegrationTest {
         order = orderRepository.findById(order.getId()).orElseThrow();
         assertThat(order.isReservationHeld()).isFalse();
     }
+
+    @Test
+    @DisplayName("12. Lọc với status=ALL trả về đơn hàng ở mọi trạng thái")
+    void test12_AdminGetOrdersList_WithAllStatusFilter_ReturnsAllStatuses() throws Exception {
+        createOrderInStatus(OrderStatus.NEEDS_RECONCILIATION);
+        createOrderInStatus(OrderStatus.PAID);
+        createOrderInStatus(OrderStatus.COMPLETED);
+
+        mockMvc.perform(get("/api/v1/admin/reconciliation/orders")
+                        .param("status", "ALL")
+                        .cookie(new Cookie("admin_access_token", adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3));
+    }
+
+    @Test
+    @DisplayName("13. Lọc với status không hợp lệ -> 400 VALIDATION_ERROR")
+    void test13_AdminGetOrdersList_InvalidStatus_Returns400() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/reconciliation/orders")
+                        .param("status", "UNKNOWN_STATUS")
+                        .cookie(new Cookie("admin_access_token", adminToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("14. Xem chi tiết với orderId không phải UUID -> 400 VALIDATION_ERROR")
+    void test14_AdminGetOrderDetail_InvalidUuid_Returns400() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/reconciliation/orders/not-a-valid-uuid")
+                        .cookie(new Cookie("admin_access_token", adminToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("15. Đơn PENDING_PAYMENT từ chối hoàn tiền/nhả bù (409 ORDER_NOT_PAID), cho phép INVESTIGATION_NOTE")
+    void test15_RecordDecision_OnPendingPayment_BlocksRefundAndAllowsNote() throws Exception {
+        CreateOrderRequestDto createReq = new CreateOrderRequestDto("VM_RECON", testProduct.getId(), 1);
+        OrderResponseDto dto = orderService.createOrder(createReq);
+        UUID orderId = dto.getOrderId();
+
+        ReconciliationDecisionRequestDto refundReq = new ReconciliationDecisionRequestDto(
+                ReconciliationDecisionRequestDto.ReconciliationDecision.REFUND_PENDING,
+                "Thử hoàn tiền đơn chưa thanh toán",
+                null
+        );
+
+        mockMvc.perform(post("/api/v1/admin/orders/" + orderId + "/reconciliation/decisions")
+                        .cookie(new Cookie("admin_access_token", adminToken))
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(refundReq)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ORDER_NOT_PAID"));
+
+        ReconciliationDecisionRequestDto noteReq = new ReconciliationDecisionRequestDto(
+                ReconciliationDecisionRequestDto.ReconciliationDecision.INVESTIGATION_NOTE,
+                "Khách báo đang chuyển khoản nhưng chưa nhận được webhook",
+                null
+        );
+
+        mockMvc.perform(post("/api/v1/admin/orders/" + orderId + "/reconciliation/decisions")
+                        .cookie(new Cookie("admin_access_token", adminToken))
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(noteReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("INVESTIGATION_NOTE"))
+                .andExpect(jsonPath("$.currentStatus").value("PENDING_PAYMENT"));
+    }
+
+    @Test
+    @DisplayName("16. confirmationReference vượt quá 100 ký tự -> 400 VALIDATION_ERROR")
+    void test16_RecordDecision_OversizedConfirmationReference_Returns400() throws Exception {
+        Order order = createOrderInStatus(OrderStatus.NEEDS_RECONCILIATION);
+        String tooLongRef = "R".repeat(101);
+
+        ReconciliationDecisionRequestDto req = new ReconciliationDecisionRequestDto(
+                ReconciliationDecisionRequestDto.ReconciliationDecision.REFUND_CONFIRMED,
+                "Hoàn tiền với mã tham chiếu quá dài",
+                tooLongRef
+        );
+
+        mockMvc.perform(post("/api/v1/admin/orders/" + order.getId() + "/reconciliation/decisions")
+                        .cookie(new Cookie("admin_access_token", adminToken))
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("17. Payload decision không hợp lệ -> 400 VALIDATION_ERROR")
+    void test17_RecordDecision_UnknownEnum_Returns400() throws Exception {
+        Order order = createOrderInStatus(OrderStatus.NEEDS_RECONCILIATION);
+
+        mockMvc.perform(post("/api/v1/admin/orders/" + order.getId() + "/reconciliation/decisions")
+                        .cookie(new Cookie("admin_access_token", adminToken))
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"DELETE_ORDER\",\"reason\":\"invalid enum\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
 }
