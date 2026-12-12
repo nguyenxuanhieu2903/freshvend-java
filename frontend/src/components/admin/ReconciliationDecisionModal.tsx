@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import type {
   ReconciliationDecisionType,
   ReconciliationDecisionRequest,
@@ -53,6 +53,30 @@ export const ReconciliationDecisionModal: React.FC<ReconciliationDecisionModalPr
     reason?: string;
     confirmationReference?: string;
   }>({});
+
+  // Reset form state whenever the modal opens or switches to a different order
+  useEffect(() => {
+    if (isOpen) {
+      setDecision('INVESTIGATION_NOTE');
+      setReason('');
+      setConfirmationReference('');
+      setStep('FORM');
+      setErrorMessage(null);
+      setValidationErrors({});
+    }
+  }, [isOpen, orderId]);
+
+  // Close modal on Escape key when no submission is in flight
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen) return null;
 

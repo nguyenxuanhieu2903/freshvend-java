@@ -195,4 +195,35 @@ describe('ReconciliationDecisionModal Component', () => {
     const submitStepBtn = screen.getByRole('button', { name: /Xác nhận thông tin/i });
     expect(submitStepBtn).toBeDisabled();
   });
+
+  it('resets form state and step when closed and reopened', async () => {
+    const { rerender } = render(<ReconciliationDecisionModal {...defaultProps} />);
+
+    fireEvent.click(screen.getByText('Duyệt xuất thủ công'));
+    fireEvent.change(screen.getByPlaceholderText(/Nhập chi tiết căn cứ đối soát/i), {
+      target: { value: 'Tạm nhập lý do cũ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Xác nhận thông tin/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Xác nhận thực hiện quyết định đối soát')).toBeInTheDocument();
+    });
+
+    // Close and reopen modal
+    rerender(<ReconciliationDecisionModal {...defaultProps} isOpen={false} />);
+    rerender(<ReconciliationDecisionModal {...defaultProps} isOpen={true} />);
+
+    // Should be back on step 1 with clean reason
+    expect(screen.getByRole('button', { name: /Xác nhận thông tin/i })).toBeInTheDocument();
+    const reasonInput = screen.getByPlaceholderText(/Nhập chi tiết căn cứ đối soát/i) as HTMLTextAreaElement;
+    expect(reasonInput.value).toBe('');
+  });
+
+  it('closes on Escape key when not submitting', () => {
+    const onCloseMock = vi.fn();
+    render(<ReconciliationDecisionModal {...defaultProps} onClose={onCloseMock} />);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+  });
 });
