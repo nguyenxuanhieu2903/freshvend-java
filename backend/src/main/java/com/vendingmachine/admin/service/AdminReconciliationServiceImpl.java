@@ -66,13 +66,25 @@ public class AdminReconciliationServiceImpl implements AdminReconciliationServic
     @Override
     @Transactional(readOnly = true)
     public Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, String orderCode, Pageable pageable) {
-        OrderStatus targetStatus = status != null ? status : OrderStatus.NEEDS_RECONCILIATION;
+        return getOrdersForReconciliation(status, false, orderCode, pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ReconciliationOrderSummaryDto> getOrdersForReconciliation(OrderStatus status, boolean allStatuses, String orderCode, Pageable pageable) {
+        boolean hasOrderCode = orderCode != null && !orderCode.isBlank();
+        String trimmedCode = hasOrderCode ? orderCode.trim() : null;
 
         Page<Order> orders;
-        if (orderCode != null && !orderCode.isBlank()) {
-            orders = orderRepository.findByStatusAndPublicOrderCodeContainingIgnoreCase(targetStatus, orderCode.trim(), pageable);
+        if (allStatuses) {
+            orders = hasOrderCode
+                    ? orderRepository.findByPublicOrderCodeContainingIgnoreCase(trimmedCode, pageable)
+                    : orderRepository.findAll(pageable);
         } else {
-            orders = orderRepository.findByStatus(targetStatus, pageable);
+            OrderStatus targetStatus = status != null ? status : OrderStatus.NEEDS_RECONCILIATION;
+            orders = hasOrderCode
+                    ? orderRepository.findByStatusAndPublicOrderCodeContainingIgnoreCase(targetStatus, trimmedCode, pageable)
+                    : orderRepository.findByStatus(targetStatus, pageable);
         }
 
         if (orders.isEmpty()) {
