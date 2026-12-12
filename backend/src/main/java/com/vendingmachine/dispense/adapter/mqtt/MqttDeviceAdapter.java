@@ -42,6 +42,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private final ObjectMapper objectMapper;
     private final MqttPayloadValidator payloadValidator = new MqttPayloadValidator();
     private final MqttMetricsTracker metricsTracker = new MqttMetricsTracker();
+    private final MqttInboundMessageRouter inboundRouter;
 
     private volatile IMqttClient mqttClient;
     private volatile DeviceEventListener eventListener;
@@ -73,6 +74,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     public MqttDeviceAdapter(MqttProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.inboundRouter = createInboundRouter();
     }
 
     /**
@@ -82,6 +84,18 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.mqttClient = mqttClient;
+        this.inboundRouter = createInboundRouter();
+    }
+
+    private MqttInboundMessageRouter createInboundRouter() {
+        return new MqttInboundMessageRouter(
+                this.objectMapper,
+                this.payloadValidator,
+                this.metricsTracker,
+                this::recordActivity,
+                this::recordHeartbeat,
+                () -> this.eventListener
+        );
     }
 
     public void setEventListener(DeviceEventListener eventListener) {
@@ -365,18 +379,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         }
         String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
         log.info("[MQTT ADAPTER] Message arrived on topic '{}': {}", topic, payload);
-
-        try {
-            if (topic.endsWith("/events")) {
-                handleDeviceEventPayload(payload);
-            } else if (topic.endsWith("/heartbeat")) {
-                handleHeartbeatPayload(payload);
-            } else {
-                log.warn("[MQTT ADAPTER] Received message on unhandled topic '{}'", topic);
-            }
-        } catch (Exception e) {
-            log.error("[MQTT ADAPTER] Error processing message on topic '{}': {}", topic, e.getMessage(), e);
-        }
+        inboundRouter.route(topic, payload);
     }
 
     @Override
@@ -388,38 +391,13 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     // Message Dispatching & State Tracking
     // ─────────────────────────────────────────────────────────────────────────────
 
-    private void handleDeviceEventPayload(String payload) {
-        try {
-            DeviceEventMessage event = objectMapper.readValue(payload, DeviceEventMessage.class);
-            metricsTracker.recordEventReceived();
-            if (event.getMachineId() != null) {
-                Instant now = Instant.now();
-                presenceByMachine.compute(event.getMachineId(), (key, existing) ->
-                        existing == null ? new MachinePresenceState(null, null, now) : existing.withActivity(now));
-            }
-
-            log.info("[MQTT ADAPTER] Inbound Device Event: type={}, eventId={}, commandId={}, result={}",
-                    event.getEventType(), event.getEventId(), event.getCommandId(), event.getResult());
-
-            if (eventListener != null) {
-                eventListener.onDeviceEvent(event);
-            } else {
-                log.warn("[MQTT ADAPTER] No DeviceEventListener registered! Dropping device event {}", event.getEventId());
-            }
-        } catch (Exception e) {
-            metricsTracker.recordMalformedPayload();
-            log.error("[MQTT ADAPTER] Failed to deserialize DeviceEventMessage: {}", e.getMessage(), e);
+    private void recordActivity(String machineId) {
+        if (machineId == null || machineId.isBlank()) {
+            return;
         }
-    }
-
-    private void handleHeartbeatPayload(String payload) {
-        try {
-            HeartbeatMessage heartbeat = objectMapper.readValue(payload, HeartbeatMessage.class);
-            recordHeartbeat(heartbeat);
-        } catch (Exception e) {
-            metricsTracker.recordMalformedPayload();
-            log.error("[MQTT ADAPTER] Failed to deserialize HeartbeatMessage: {}", e.getMessage(), e);
-        }
+        Instant now = Instant.now();
+        presenceByMachine.compute(machineId, (key, existing) ->
+                existing == null ? new MachinePresenceState(null, null, now) : existing.withActivity(now));
     }
 
     public void recordHeartbeat(HeartbeatMessage heartbeat) {
