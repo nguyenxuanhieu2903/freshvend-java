@@ -14,6 +14,7 @@ import {
   PackageCheck,
   Clock,
   Layers,
+  X,
 } from 'lucide-react';
 
 interface ReconciliationDashboardPageProps {
@@ -76,7 +77,9 @@ export const ReconciliationDashboardPage: React.FC<ReconciliationDashboardPagePr
   const statusOptions = [
     { value: 'NEEDS_RECONCILIATION', label: 'Cần đối soát (Ưu tiên)' },
     { value: 'PAID', label: 'Đã thanh toán' },
+    { value: 'DISPENSING', label: 'Đang nhả hàng' },
     { value: 'DISPENSE_FAILED', label: 'Lỗi nhả hàng' },
+    { value: 'PENDING_PAYMENT', label: 'Chờ thanh toán' },
     { value: 'EXPIRED', label: 'Hết hạn' },
     { value: 'COMPLETED', label: 'Hoàn thành' },
     { value: 'CANCELLED', label: 'Đã hủy / Hoàn tiền' },
@@ -102,8 +105,18 @@ export const ReconciliationDashboardPage: React.FC<ReconciliationDashboardPagePr
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm theo mã đơn (vd: VM001-202610...)"
-            className="w-full pl-9 pr-4 py-2 text-sm bg-brand-bg border border-brand-border rounded-xl text-brand-text placeholder-brand-text-subtle focus:outline-none focus:ring-2 focus:ring-brand-primary focus:border-transparent transition-all"
+            className="w-full pl-9 pr-9 py-2 text-sm bg-brand-bg border border-brand-border rounded-xl text-brand-text placeholder-brand-text-subtle focus:outline-none focus:ring-2 focus:ring-brand-primary focus:border-transparent transition-all"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Xóa tìm kiếm"
+              className="absolute inset-y-0 right-0 pr-3 flex items-center text-brand-text-subtle hover:text-brand-text transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Filter Dropdown */}
