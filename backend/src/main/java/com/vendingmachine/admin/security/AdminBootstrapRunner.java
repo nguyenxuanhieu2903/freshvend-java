@@ -41,24 +41,26 @@ public class AdminBootstrapRunner implements ApplicationRunner {
         if (bootstrapUsername != null && !bootstrapUsername.isBlank()
                 && bootstrapPassword != null && !bootstrapPassword.isBlank()) {
 
+            String normalizedUsername = bootstrapUsername.trim();
+
             if (bootstrapPassword.length() < 8) {
                 log.error("Configured bootstrap admin password is too short (minimum 8 characters). Bootstrap skipped.");
                 return;
             }
 
-            if (adminUserRepository.findByUsername(bootstrapUsername).isEmpty()) {
+            if (adminUserRepository.findByUsername(normalizedUsername).isEmpty()) {
                 AdminUser admin = new AdminUser();
                 admin.setId(UUID.randomUUID());
-                admin.setUsername(bootstrapUsername.trim());
+                admin.setUsername(normalizedUsername);
                 admin.setPasswordHash(adminPasswordService.hashPassword(bootstrapPassword));
                 admin.setTokenVersion(1);
                 admin.setCreatedAt(Instant.now());
                 admin.setUpdatedAt(Instant.now());
                 adminUserRepository.save(admin);
 
-                log.info("Successfully bootstrapped initial admin user from environment configuration: {}", bootstrapUsername);
+                log.info("Successfully bootstrapped initial admin user from environment configuration: {}", normalizedUsername);
             } else {
-                log.info("Bootstrap admin user '{}' already exists in database; preserving existing credentials.", bootstrapUsername);
+                log.info("Bootstrap admin user '{}' already exists in database; preserving existing credentials.", normalizedUsername);
             }
         } else {
             long adminCount = adminUserRepository.count();

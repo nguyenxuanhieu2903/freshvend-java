@@ -17,6 +17,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+
 @Service
 public class AdminAuthService {
 
@@ -61,7 +63,10 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Dữ liệu đăng nhập không hợp lệ.", HttpStatus.BAD_REQUEST);
         }
 
-        String username = request.getUsername();
+        String username = request.getUsername().trim();
+        if (username.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Dữ liệu đăng nhập không hợp lệ.", HttpStatus.BAD_REQUEST);
+        }
         if (rateLimiter.isBlocked(username, clientIp)) {
             long remainingSeconds = rateLimiter.getRemainingLockoutSeconds(username, clientIp);
             log.warn("Login blocked by rate limiter for user {} from IP {} ({}s remaining)", username, clientIp, remainingSeconds);
@@ -91,5 +96,23 @@ public class AdminAuthService {
         log.info("Admin {} logged in successfully", user.getUsername());
 
         return new AdminLoginResponseDto(user.getUsername(), token, expirationSeconds, "Đăng nhập thành công.");
+    }
+
+    /**
+     * Increments the admin's tokenVersion so previously issued JWTs are rejected immediately.
+     */
+    @Transactional
+    public void revokeSession(AdminUser actor) {
+        if (actor == null || actor.getId() == null) {
+            return;
+        }
+        adminUserRepository.findById(actor.getId()).ifPresent(user -> {
+            int currentVersion = user.getTokenVersion() != null ? user.getTokenVersion() : 1;
+            user.setTokenVersion(currentVersion + 1);
+            user.setUpdatedAt(Instant.now());
+            adminUserRepository.save(user);
+            log.info("Revoked active session tokens for admin {} (new tokenVersion={})",
+                    user.getUsername(), user.getTokenVersion());
+        });
     }
 }
