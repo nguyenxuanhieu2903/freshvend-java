@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   loginAdmin,
+  logoutAdmin,
   fetchReconciliationOrders,
   submitReconciliationDecision,
   setInMemoryToken,
@@ -178,5 +179,27 @@ describe('Admin API Security & Request Contract', () => {
     await expect(fetchReconciliationOrders()).rejects.toThrow(
       'Không thể kết nối đến máy chủ backend.'
     );
+  });
+
+  it('calls POST /api/v1/admin/auth/logout with CSRF header and clears in-memory token', async () => {
+    setInMemoryToken('active-jwt-token');
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
+
+    globalThis.fetch = vi.fn().mockImplementation((url, init) => {
+      capturedUrl = String(url);
+      capturedHeaders = (init?.headers as Record<string, string>) || {};
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ message: 'Đăng xuất thành công.' }),
+      });
+    });
+
+    await logoutAdmin();
+
+    expect(capturedUrl).toContain('/api/v1/admin/auth/logout');
+    expect(capturedHeaders['X-Requested-With']).toBe('XMLHttpRequest');
+    expect(getInMemoryToken()).toBeNull();
   });
 });

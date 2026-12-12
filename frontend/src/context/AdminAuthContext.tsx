@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { AdminUser } from '../types/admin';
-import { loginAdmin, setInMemoryToken, registerUnauthorizedHandler } from '../services/adminApi';
+import { loginAdmin, logoutAdmin, setInMemoryToken, registerUnauthorizedHandler } from '../services/adminApi';
 
 interface AdminAuthContextType {
   adminUser: AdminUser | null;
@@ -19,18 +19,25 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const logout = useCallback(() => {
+  const clearSession = useCallback(() => {
     setAdminUser(null);
     setInMemoryToken(null);
     setAuthError(null);
   }, []);
 
-  useEffect(() => {
-    // When backend returns 401, invalidate state in memory
-    registerUnauthorizedHandler(() => {
-      logout();
+  const logout = useCallback(() => {
+    clearSession();
+    void logoutAdmin().catch(() => {
+      // Best-effort server cookie clear; local session is already cleared.
     });
-  }, [logout]);
+  }, [clearSession]);
+
+  useEffect(() => {
+    // When backend returns 401, invalidate state in memory without calling logout endpoint
+    registerUnauthorizedHandler(() => {
+      clearSession();
+    });
+  }, [clearSession]);
 
   const login = async (username: string, password: string): Promise<boolean> => {
     setIsLoading(true);
