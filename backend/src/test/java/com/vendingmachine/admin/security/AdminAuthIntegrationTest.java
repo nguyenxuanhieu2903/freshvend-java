@@ -192,4 +192,17 @@ public class AdminAuthIntegrationTest {
         assertThat(adminPasswordService.verifyPassword("SecurePassword@2026", hash2)).isTrue();
         assertThat(adminPasswordService.verifyPassword("WrongPassword", hash1)).isFalse();
     }
+
+    @Test
+    @DisplayName("11. Đăng xuất admin xóa HttpOnly cookie admin_access_token")
+    void testLogout_ClearsHttpOnlyCookie() throws Exception {
+        String token = adminJwtService.generateToken(testAdmin.getId(), testAdmin.getUsername(), 1);
+
+        mockMvc.perform(post("/api/v1/admin/auth/logout")
+                        .cookie(new Cookie("admin_access_token", token))
+                        .header("X-Requested-With", "XMLHttpRequest"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Set-Cookie", containsString("admin_access_token=")))
+                .andExpect(header().string("Set-Cookie", containsString("Max-Age=0")));
+    }
 }

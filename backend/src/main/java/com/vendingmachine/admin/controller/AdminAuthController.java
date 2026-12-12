@@ -42,4 +42,18 @@ public class AdminAuthController {
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         return ResponseEntity.ok(dto);
     }
+
+    @PostMapping("/logout")
+    public ResponseEntity<java.util.Map<String, String>> logout(HttpServletResponse response) {
+        ResponseCookie expiredCookie = ResponseCookie.from("admin_access_token", "")
+                .httpOnly(true)
+                .secure(cookieSecure)
+                .path("/api/v1")
+                .maxAge(0)
+                .sameSite("Lax")
+                .build();
+
+        response.addHeader(HttpHeaders.SET_COOKIE, expiredCookie.toString());
+        return ResponseEntity.ok(java.util.Map.of("message", "Đăng xuất thành công."));
+    }
 }
