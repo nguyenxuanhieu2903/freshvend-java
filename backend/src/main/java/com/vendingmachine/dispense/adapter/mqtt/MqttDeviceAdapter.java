@@ -187,20 +187,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     }
 
     private MqttConnectOptions buildConnectOptions() {
-        MqttConnectOptions options = new MqttConnectOptions();
-        options.setAutomaticReconnect(true);
-        options.setCleanSession(properties.isCleanSession());
-        options.setConnectionTimeout(properties.getEffectiveConnectionTimeoutSeconds());
-        options.setKeepAliveInterval(properties.getEffectiveKeepAliveSeconds());
-
-        if (properties.getUsername() != null && !properties.getUsername().isBlank()) {
-            options.setUserName(properties.getUsername().trim());
-        }
-        if (properties.getPassword() != null && !properties.getPassword().isBlank()) {
-            options.setPassword(properties.getPassword().trim().toCharArray());
-        }
-
-        return options;
+        return MqttConnectOptionsFactory.create(properties);
     }
 
     synchronized void subscribeTopics() {
