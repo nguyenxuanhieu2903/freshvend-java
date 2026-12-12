@@ -464,6 +464,39 @@ export const ReconciliationOrderDetailPage: React.FC<ReconciliationOrderDetailPa
                     Chưa có lệnh nhả hàng nào được gửi tới thiết bị.
                   </p>
                 )}
+
+                {/* Hardware Device Events Timeline */}
+                <div className="pt-3 border-t border-brand-border">
+                  <h4 className="text-xs font-bold text-brand-text-muted uppercase tracking-wider mb-2.5">
+                    Nhật ký sự kiện thiết bị ({order.deviceEvents?.length || 0})
+                  </h4>
+                  {order.deviceEvents && order.deviceEvents.length > 0 ? (
+                    <div className="space-y-2">
+                      {order.deviceEvents.map((evt) => (
+                        <div
+                          key={evt.eventId}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-brand-bg border border-brand-border text-xs"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-brand-primary">
+                              {evt.eventType}
+                            </span>
+                            <span className="text-brand-text-muted">
+                              (Hộc #{evt.slotNumber})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-brand-text-subtle">
+                            {formatDateTime(evt.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-brand-text-subtle italic">
+                      Chưa ghi nhận sự kiện phần cứng nào từ thiết bị.
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 
