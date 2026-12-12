@@ -63,6 +63,11 @@ public class MqttProperties {
      */
     private boolean requireHeartbeatForOnline = true;
 
+    /**
+     * Interval in seconds for background broker reconnect checks.
+     */
+    private int reconnectIntervalSeconds = 10;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -149,6 +154,34 @@ public class MqttProperties {
 
     public void setRequireHeartbeatForOnline(boolean requireHeartbeatForOnline) {
         this.requireHeartbeatForOnline = requireHeartbeatForOnline;
+    }
+
+    public int getReconnectIntervalSeconds() {
+        return reconnectIntervalSeconds;
+    }
+
+    public void setReconnectIntervalSeconds(int reconnectIntervalSeconds) {
+        this.reconnectIntervalSeconds = reconnectIntervalSeconds;
+    }
+
+    public int getEffectiveConnectionTimeoutSeconds() {
+        return connectionTimeoutSeconds > 0 ? connectionTimeoutSeconds : 30;
+    }
+
+    public int getEffectiveKeepAliveSeconds() {
+        return keepAliveSeconds > 0 ? keepAliveSeconds : 60;
+    }
+
+    public int getEffectiveHeartbeatTimeoutSeconds() {
+        return heartbeatTimeoutSeconds > 0 ? heartbeatTimeoutSeconds : 120;
+    }
+
+    public int getEffectiveReconnectIntervalSeconds() {
+        return reconnectIntervalSeconds > 0 ? reconnectIntervalSeconds : 10;
+    }
+
+    public String getEffectiveMachineId() {
+        return (machineId != null && !machineId.isBlank()) ? machineId.trim() : "VM001";
     }
 }
 

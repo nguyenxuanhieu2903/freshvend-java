@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Real MQTT adapter for hardware communication (ESP32) according to docs/MQTT_CONTRACT.md.
@@ -46,6 +47,8 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     private final Map<String, MachinePresenceState> presenceByMachine = new ConcurrentHashMap<>();
 
     private final AtomicBoolean isConnecting = new AtomicBoolean(false);
+    private final AtomicLong reconnectAttempts = new AtomicLong(0);
+    private volatile Instant lastConnectedAt;
     private ScheduledExecutorService reconnectScheduler;
 
     private record MachinePresenceState(Instant lastHeartbeatAt, HeartbeatMessage lastHeartbeatMessage, Instant lastActivityAt) {
@@ -107,7 +110,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         connect();
 
         // Schedule periodic health check / reconnect retry in case initial connection failed or dropped
-        reconnectScheduler.scheduleWithFixedDelay(this::checkConnectionAndReconnect, 10, 10, TimeUnit.SECONDS);
+        long reconnectInterval = properties.getEffectiveReconnectIntervalSeconds();
+        reconnectScheduler.scheduleWithFixedDelay(
+                this::checkConnectionAndReconnect, reconnectInterval, reconnectInterval, TimeUnit.SECONDS);
     }
 
     @PreDestroy
@@ -146,10 +151,12 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             return;
         }
         try {
+            reconnectAttempts.incrementAndGet();
             MqttConnectOptions options = buildConnectOptions();
             log.info("[MQTT ADAPTER] Attempting connection to broker {} (cleanSession={})...",
                     properties.getBrokerUrl(), options.isCleanSession());
             mqttClient.connect(options);
+            lastConnectedAt = Instant.now();
             log.info("[MQTT ADAPTER] Connected successfully to MQTT broker!");
             // Note: subscribeTopics() is invoked via MqttCallbackExtended.connectComplete(reconnect, serverURI)
             // for both initial connect and automatic reconnects, preventing duplicate subscriptions.
@@ -174,8 +181,8 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
         MqttConnectOptions options = new MqttConnectOptions();
         options.setAutomaticReconnect(true);
         options.setCleanSession(properties.isCleanSession());
-        options.setConnectionTimeout(properties.getConnectionTimeoutSeconds());
-        options.setKeepAliveInterval(properties.getKeepAliveSeconds());
+        options.setConnectionTimeout(properties.getEffectiveConnectionTimeoutSeconds());
+        options.setKeepAliveInterval(properties.getEffectiveKeepAliveSeconds());
 
         if (properties.getUsername() != null && !properties.getUsername().isBlank()) {
             options.setUserName(properties.getUsername().trim());
@@ -314,6 +321,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
 
     @Override
     public void connectComplete(boolean reconnect, String serverURI) {
+        lastConnectedAt = Instant.now();
         log.info("[MQTT ADAPTER] Connection complete to {} (reconnect={})", serverURI, reconnect);
         subscribeTopics();
     }
@@ -331,6 +339,10 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
+        if (topic == null || message == null || message.getPayload() == null) {
+            log.warn("[MQTT ADAPTER] Ignoring inbound MQTT message with null topic or payload");
+            return;
+        }
         String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
         log.info("[MQTT ADAPTER] Message arrived on topic '{}': {}", topic, payload);
 
@@ -436,5 +448,17 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     public Instant getLastHeartbeatTime(String machineId) {
         MachinePresenceState state = presenceByMachine.get(machineId);
         return state != null ? state.lastHeartbeatAt() : null;
+    }
+
+    public Instant getLastConnectedAt() {
+        return lastConnectedAt;
+    }
+
+    public long getReconnectAttempts() {
+        return reconnectAttempts.get();
+    }
+
+    public MqttProperties getProperties() {
+        return properties;
     }
 }
