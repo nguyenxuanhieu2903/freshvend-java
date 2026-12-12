@@ -6,11 +6,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.UUID;
@@ -62,6 +64,22 @@ public class GlobalExceptionHandler {
         String message = details.isEmpty() ? "Dữ liệu không hợp lệ. Vui lòng thử lại." : details;
         return buildErrorResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, message, request,
                 "Validation failed: {}");
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiErrorResponse> handleTypeMismatchException(MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+        // e.g. a non-UUID orderId in /api/v1/admin/reconciliation/orders/{orderId}
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR,
+                "Tham số '" + ex.getName() + "' không hợp lệ.", request,
+                "Request parameter type mismatch: {}");
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiErrorResponse> handleUnreadableMessageException(HttpMessageNotReadableException ex, HttpServletRequest request) {
+        // e.g. malformed JSON or an unknown enum value such as decision="DELETE_ORDER"
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR,
+                "Dữ liệu gửi lên không đúng định dạng.", request,
+                "Unreadable request body: {}");
     }
 
     @ExceptionHandler(Exception.class)
