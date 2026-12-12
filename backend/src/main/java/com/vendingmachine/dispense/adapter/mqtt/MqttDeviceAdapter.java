@@ -40,6 +40,7 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
 
     private final MqttProperties properties;
     private final ObjectMapper objectMapper;
+    private final MqttPayloadValidator payloadValidator = new MqttPayloadValidator();
 
     private volatile IMqttClient mqttClient;
     private volatile DeviceEventListener eventListener;
@@ -262,8 +263,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
                     "MQTT Broker không kết nối. Không thể phát lệnh xuất hàng.", HttpStatus.SERVICE_UNAVAILABLE);
         }
 
-        String machineId = command.getMachineId() != null ? command.getMachineId() : properties.getMachineId();
+        String machineId = MqttTopicResolver.sanitizeMachineId(command.getMachineId(), properties.getEffectiveMachineId());
         String topic = getCommandsTopic(machineId);
+        payloadValidator.validateOutboundCommand(command);
 
         try {
             log.info("[MQTT ADAPTER] Publishing dispense command {} to topic '{}' (QoS 1, Slot {})",
@@ -289,8 +291,9 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
             return;
         }
 
-        String machineId = ack.getMachineId() != null ? ack.getMachineId() : properties.getMachineId();
+        String machineId = MqttTopicResolver.sanitizeMachineId(ack.getMachineId(), properties.getEffectiveMachineId());
         String topic = getEventsAckTopic(machineId);
+        payloadValidator.validateOutboundAck(ack);
 
         try {
             log.info("[MQTT ADAPTER] Publishing event ACK {} for eventId {} to topic '{}'",
@@ -417,19 +420,19 @@ public class MqttDeviceAdapter implements DeviceAdapter, MqttCallbackExtended {
     // ─────────────────────────────────────────────────────────────────────────────
 
     public String getCommandsTopic(String machineId) {
-        return "vending/" + machineId + "/commands";
+        return MqttTopicResolver.commandsTopic(machineId);
     }
 
     public String getEventsTopic(String machineId) {
-        return "vending/" + machineId + "/events";
+        return MqttTopicResolver.eventsTopic(machineId);
     }
 
     public String getEventsAckTopic(String machineId) {
-        return "vending/" + machineId + "/events/ack";
+        return MqttTopicResolver.eventsAckTopic(machineId);
     }
 
     public String getHeartbeatTopic(String machineId) {
-        return "vending/" + machineId + "/heartbeat";
+        return MqttTopicResolver.heartbeatTopic(machineId);
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
