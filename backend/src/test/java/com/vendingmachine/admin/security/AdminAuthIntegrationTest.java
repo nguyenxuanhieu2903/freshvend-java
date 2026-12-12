@@ -194,8 +194,8 @@ public class AdminAuthIntegrationTest {
     }
 
     @Test
-    @DisplayName("11. Đăng xuất admin xóa HttpOnly cookie admin_access_token")
-    void testLogout_ClearsHttpOnlyCookie() throws Exception {
+    @DisplayName("11. Đăng xuất admin xóa HttpOnly cookie và vô hiệu hóa tokenVersion")
+    void testLogout_ClearsHttpOnlyCookieAndRevokesToken() throws Exception {
         String token = adminJwtService.generateToken(testAdmin.getId(), testAdmin.getUsername(), 1);
 
         mockMvc.perform(post("/api/v1/admin/auth/logout")
@@ -204,5 +204,38 @@ public class AdminAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Set-Cookie", containsString("admin_access_token=")))
                 .andExpect(header().string("Set-Cookie", containsString("Max-Age=0")));
+
+        // Reusing the revoked token must now be rejected with 401
+        mockMvc.perform(get("/api/v1/admin/auth/me")
+                        .cookie(new Cookie("admin_access_token", token)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
+    }
+
+    @Test
+    @DisplayName("12. GET /api/v1/admin/auth/me trả về thông tin admin khi hợp lệ và 401 khi thiếu token")
+    void testMe_ReturnsCurrentAdminOr401() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/auth/me"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
+
+        String token = adminJwtService.generateToken(testAdmin.getId(), testAdmin.getUsername(), 1);
+        mockMvc.perform(get("/api/v1/admin/auth/me")
+                        .cookie(new Cookie("admin_access_token", token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.username").value("superadmin"))
+                .andExpect(jsonPath("$.tokenVersion").value(1));
+    }
+
+    @Test
+    @DisplayName("13. Đăng nhập thành công khi username có khoảng trắng đầu/cuối")
+    void testLogin_TrimsUsernameWhitespace() throws Exception {
+        AdminLoginRequestDto req = new AdminLoginRequestDto("  superadmin  ", "SuperSecret@2026");
+
+        mockMvc.perform(post("/api/v1/admin/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.username").value("superadmin"));
     }
 }
