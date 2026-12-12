@@ -34,7 +34,11 @@ export const AdminRouter: React.FC = () => {
     return (
       <AdminLoginPage
         onLoginSuccess={() => {
-          navigate('/admin/reconciliation');
+          // Preserve deep-linked /admin/reconciliation/:orderId path after login
+          const isDetailDeepLink = /^\/admin\/reconciliation\/[a-zA-Z0-9_-]+$/.test(currentPath);
+          if (!isDetailDeepLink) {
+            navigate('/admin/reconciliation');
+          }
         }}
       />
     );
