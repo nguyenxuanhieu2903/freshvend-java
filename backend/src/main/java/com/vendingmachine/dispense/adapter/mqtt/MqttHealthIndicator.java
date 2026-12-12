@@ -25,29 +25,9 @@ public class MqttHealthIndicator implements HealthIndicator {
 
     @Override
     public Health health() {
-        boolean brokerConnected = mqttDeviceAdapter.isConnected();
-        String machineId = mqttProperties.getEffectiveMachineId();
-        boolean deviceOnline = brokerConnected && mqttDeviceAdapter.isDeviceOnline(machineId);
-
-        Health.Builder builder = brokerConnected ? Health.up() : Health.down();
-        builder.withDetail("brokerUrl", mqttProperties.getBrokerUrl())
-                .withDetail("clientId", mqttProperties.getClientId())
-                .withDetail("machineId", machineId)
-                .withDetail("brokerConnected", brokerConnected)
-                .withDetail("deviceOnline", deviceOnline)
-                .withDetail("cleanSession", mqttProperties.isCleanSession())
-                .withDetail("reconnectAttempts", mqttDeviceAdapter.getReconnectAttempts());
-
-        Instant lastConnectedAt = mqttDeviceAdapter.getLastConnectedAt();
-        if (lastConnectedAt != null) {
-            builder.withDetail("lastConnectedAt", lastConnectedAt.toString());
-        }
-
-        Instant lastHeartbeatAt = mqttDeviceAdapter.getLastHeartbeatTime(machineId);
-        if (lastHeartbeatAt != null) {
-            builder.withDetail("lastHeartbeatAt", lastHeartbeatAt.toString());
-        }
-
+        MqttDiagnosticsSnapshot snapshot = MqttDiagnosticsSnapshot.from(mqttDeviceAdapter, mqttProperties);
+        Health.Builder builder = snapshot.brokerConnected() ? Health.up() : Health.down();
+        builder.withDetails(snapshot.toHealthDetails());
         return builder.build();
     }
 }
